@@ -263,9 +263,11 @@ require_ssh_ready() {
         run_remote_authenticated "${target}" "${port}" "${key}" \
             "${E2E_KNOWN_HOSTS}" true >/dev/null 2>&1
     else
+        # IdentitiesOnly keeps an operator ssh-agent from exhausting MaxAuthTries
+        # before the fixture key is offered; every other helper already sets it.
         ssh -p "${port}" -i "${key}" \
             -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            -o ConnectTimeout=5 -o BatchMode=yes \
+            -o ConnectTimeout=5 -o BatchMode=yes -o IdentitiesOnly=yes \
             "${target}" true >/dev/null 2>&1
     fi; do
         i=$((i + 1))
