@@ -132,6 +132,7 @@ jobs:
         env:
           QEMU_IMAGE: ${{ matrix.image }}
           QEMU_IMAGE_SHA256: ${{ matrix.sha256 }}
+          E2E_ARTIFACT_DIR: ${{ github.workspace }}/reports/kernel-upgrade-${{ matrix.os }}
 
       - name: Collect sanitized kernel artifacts
         if: always()

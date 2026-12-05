@@ -967,9 +967,16 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
     echo "[E2E] Re-running the installer to verify idempotency..."
     [[ "${DO_CLIENT_TEST}" != true ]] || run_guest_client check
     idempotency_log="${TMP_DIR}/idempotency.log"
-    run_repository_installer \
+    if ! run_repository_installer \
         "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" existing | \
-        tee "${idempotency_log}"
+        tee "${idempotency_log}"; then
+        if [[ -n "${E2E_ARTIFACT_DIR:-}" ]]; then
+            install -d -m 0700 "${E2E_ARTIFACT_DIR}"
+            grep -E '^(TASK|PLAY RECAP|fatal|failed=|changed=|ok=|\[ERROR\])' "${idempotency_log}" |
+                tail -40 >"${E2E_ARTIFACT_DIR}/installer-rerun-tail.log"
+        fi
+        fail "installer rerun failed after the forward kernel update"
+    fi
     echo "[E2E] Verifying the stack after the second installer run..."
     verify_deployment "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
     [[ "${DO_CLIENT_TEST}" != true ]] || run_guest_client check
