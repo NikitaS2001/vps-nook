@@ -74,10 +74,21 @@ case "${1:-}" in
     query_status="${TRAFFIC_TEST_QUERY_FAULT:-}"
     [[ "${TRAFFIC_TEST_QUERY_FAMILY:-${1}}" == "${1}" ]] || query_status=""
     if [[ -n "${query_status}" && "${query_status}" != daemon ]]; then
-      if [[ "${1:-}" == iptables && "${2:-}" == -S && "${3:-}" == FORWARD ]]; then
+      if [[ "${2:-}" == -S && "${3:-}" == FORWARD ]]; then
         case "${query_status}" in
           empty) exit 0 ;;
           malformed) printf '%s\n' 'malformed policy output'; exit 0 ;;
+          mixed) printf '%s\n' '-P FORWARD ACCEPT' 'malformed policy output'; exit 0 ;;
+          duplicate) printf '%s\n' '-P FORWARD ACCEPT' '-P FORWARD DROP'; exit 0 ;;
+          headerless) printf '%s\n' '-A FORWARD -j ACCEPT'; exit 0 ;;
+          commented-jump)
+            printf '%s\n' '-P FORWARD ACCEPT' '-A FORWARD -i wg0 -m comment --comment "-j" -j WG_CLIENTS'
+            exit 0
+            ;;
+          commented-interface)
+            printf '%s\n' '-P FORWARD ACCEPT' '-A FORWARD --in-interface wg0 -m comment --comment "-i" --jump WG_CLIENTS'
+            exit 0
+            ;;
           0)
             printf '%s\n' '-P FORWARD ACCEPT' '-A FORWARD -i wg0 -j WG_CLIENTS'
             exit 0
@@ -104,6 +115,11 @@ PY
       printf '%s\n' '-P FORWARD ACCEPT'
       if [[ "${firewall}" == 1 ]]; then
         printf '%s\n' '-A FORWARD -i wg0 -j WG_CLIENTS'
+      else
+        printf '%s\n' \
+          '-A FORWARD ! -i eth0 -m comment --comment "fixture -i wg0 -j WG_CLIENTS data" -j ACCEPT' \
+          '-A FORWARD -i wg0 -m comment --comment "-j" -j ACCEPT' \
+          '-A FORWARD ! -i wg0 -m comment --comment "-i" -j WG_CLIENTS'
       fi
       exit 0
     fi
@@ -164,20 +180,13 @@ cat >"${TMP}/playbook.yml" <<YAML
   connection: local
   gather_facts: false
   become: false
-  vars:
-    project_root: "${PROJECT}"
-    wg_traffic_mode: services
-    wg_services_only_ipv4_destinations: ["10.8.0.0/24", "10.66.0.2/32", "10.66.0.3/32"]
-    wg_services_only_ipv6_destinations: ["fd42:42:42::/64"]
-    vps_orchestration_traffic_mode_readiness_retries: 1
-    wg_amnezia_enabled: false
-    wg_amnezia_overrided_executable: awg
-    # Mirrors the role default; this contract imports task files directly and
-    # therefore does not load role defaults.
-    vps_orchestration_wg_executable: >-
-      {{ wg_amnezia_overrided_executable if wg_amnezia_enabled | bool else 'wg' }}
+  vars_files:
+    - "${ROOT}/roles/vps_orchestration/defaults/main.yml"
   tasks:
     - ansible.builtin.import_tasks: "${ROOT}/roles/vps_orchestration/tasks/traffic_mode.yml"
+      vars:
+        project_root: "${PROJECT}"
+        vps_orchestration_traffic_mode_readiness_retries: 1
 YAML
 
 export PATH="${BIN}:${PATH}"
@@ -241,7 +250,7 @@ for backend in wg awg; do
   export TRAFFIC_TEST_EXECUTABLE="${backend}"
   amnezia=false
   [[ "${backend}" != awg ]] || amnezia=true
-  for fault in 1 empty malformed 70 127 124 daemon 0; do
+  for fault in 1 empty malformed mixed 70 127 124 daemon 0 commented-jump; do
     cp "${DB}" "${TMP}/before-query.db"
     cp "${PROJECT}/.wg-traffic-mode" "${TMP}/before-query.marker"
     export TRAFFIC_TEST_QUERY_FAULT="${fault}"
@@ -258,17 +267,19 @@ for backend in wg awg; do
     [[ -z "$(find "${PROJECT}" -maxdepth 1 -name '.wg-traffic-mode.transaction.*' -print -quit)" ]]
     printf '[PASS] firewall-query backend=%s fault=%s exit=2 sqlite_and_marker_byte_restored=true\n' "${backend}" "${fault}"
   done
-  cp "${DB}" "${TMP}/before-query.db"
-  cp "${PROJECT}/.wg-traffic-mode" "${TMP}/before-query.marker"
-  export TRAFFIC_TEST_QUERY_FAULT=70 TRAFFIC_TEST_QUERY_FAMILY=ip6tables
-  code=0
-  ansible-playbook "${TMP}/playbook.yml" -e "wg_amnezia_enabled=${amnezia}" \
-    -e wg_traffic_mode=full >"${TMP}/query-ipv6-fault.log" 2>&1 || code=$?
-  unset TRAFFIC_TEST_QUERY_FAULT TRAFFIC_TEST_QUERY_FAMILY
-  [[ "${code}" == 2 ]]
-  cmp "${DB}" "${TMP}/before-query.db"
-  cmp "${PROJECT}/.wg-traffic-mode" "${TMP}/before-query.marker"
-  printf '[PASS] firewall-query backend=%s family=ip6tables fault=70 exit=2 sqlite_and_marker_byte_restored=true\n' "${backend}"
+  for fault in 70 mixed commented-interface; do
+    cp "${DB}" "${TMP}/before-query.db"
+    cp "${PROJECT}/.wg-traffic-mode" "${TMP}/before-query.marker"
+    export TRAFFIC_TEST_QUERY_FAULT="${fault}" TRAFFIC_TEST_QUERY_FAMILY=ip6tables
+    code=0
+    ansible-playbook "${TMP}/playbook.yml" -e "wg_amnezia_enabled=${amnezia}" \
+      -e wg_traffic_mode=full >"${TMP}/query-ipv6-fault.log" 2>&1 || code=$?
+    unset TRAFFIC_TEST_QUERY_FAULT TRAFFIC_TEST_QUERY_FAMILY
+    [[ "${code}" == 2 ]]
+    cmp "${DB}" "${TMP}/before-query.db"
+    cmp "${PROJECT}/.wg-traffic-mode" "${TMP}/before-query.marker"
+    printf '[PASS] firewall-query backend=%s family=ip6tables fault=%s exit=2 sqlite_and_marker_byte_restored=true\n' "${backend}" "${fault}"
+  done
   ansible-playbook "${TMP}/playbook.yml" -e "wg_amnezia_enabled=${amnezia}" \
     -e wg_traffic_mode=full >"${TMP}/query-absent.log" 2>&1
   [[ "$(<"${PROJECT}/.wg-traffic-mode")" == full ]]
@@ -321,7 +332,7 @@ ansible-playbook "${TMP}/playbook.yml" \
   unset TRAFFIC_TEST_QUERY_FAULT TRAFFIC_TEST_QUERY_FAMILY
   (TRAFFIC_TEST_QUERY_FAULT="" verify_traffic_mode fixture 22 fixture full)
   printf '[PASS] guest-firewall-query fault=none exact_rule_absent=true query_exit=0\n'
-  for fault in 1 empty malformed 0 70 127 124 daemon; do
+  for fault in 1 empty malformed mixed duplicate headerless 0 70 127 124 daemon commented-jump commented-interface; do
     code=0
     (TRAFFIC_TEST_QUERY_FAULT="${fault}" verify_traffic_mode fixture 22 fixture full) \
       >"${TMP}/guest-query.log" 2>&1 || code=$?

@@ -49,6 +49,11 @@ The installer maps `NOOK_VPN_BACKEND=wg|awg` (default `wg`) to the role boolean
 `wg_amnezia_enabled` (default `false`). Either backend supports `services` or `full`.
 Selecting AWG does not change the routing default.
 
+For controller runs, use a native YAML/JSON boolean or the string `true` or
+`false` (case-insensitive). Other aliases such as `y` are rejected
+before backend selection. For example, `-e '{"wg_amnezia_enabled":true}'`
+passes a native boolean.
+
 The shared orchestration role automatically prepares the host's AWG kernel module.
 The role uses pinned upstream source, authenticated distro DKMS/build packages,
 and headers for the exact running kernel. The installer only checks feasibility

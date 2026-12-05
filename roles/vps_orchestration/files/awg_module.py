@@ -226,11 +226,14 @@ def swap_zram_state(swap_file=Path('/proc/swaps'), block_path=Path('/sys/block')
     return active_swap, zram_present
 
 
+def automatic_reboot_enabled() -> bool:
+    result = run(['apt-config', 'shell', 'reboot', 'Unattended-Upgrade::Automatic-Reboot'])
+    # An absent key produces no assignment. Never evaluate shell output.
+    return result.stdout.strip().lower() not in ('', "reboot='false'", "reboot='0'", "reboot='no'")
+
+
 def pre_hardening_check():
-    config = run(['apt-config', 'dump']).stdout
-    reboot = re.search(r'^Unattended-Upgrade::Automatic-Reboot\s+"([^"]*)";', config, re.M)
-    auto_reboot = False if reboot is None else reboot[1].lower() not in ('false', '0', 'no')
-    require(auto_reboot is False, 'Disable OS automatic reboot before selecting AWG')
+    require(not automatic_reboot_enabled(), 'Disable OS automatic reboot before selecting AWG')
     swap_active, zram_present = swap_zram_state()
     require(not swap_active and not zram_present, 'AWG requires no active swap or zram devices')
     secure_boot, enforcement, lockdown = signing_state()
@@ -248,8 +251,7 @@ def platform_check(kernel, *, build_only=False):
     memory = re.search(r'^MemTotal:\s+(\d+) kB$', Path('/proc/meminfo').read_text(), re.M)
     require(memory is not None, 'Cannot determine OS-visible RAM')
     config = run(['apt-config', 'dump']).stdout
-    reboot = re.search(r'^Unattended-Upgrade::Automatic-Reboot\s+"([^\"]*)";', config, re.M)
-    auto_reboot = False if reboot is None else reboot[1].lower() not in ('false', '0', 'no')
+    auto_reboot = automatic_reboot_enabled()
     secure_boot, enforcement, lockdown = signing_state()
     disk_paths = (STATE, Path('/usr/src'), Path('/var/lib/dkms'), Path('/var/cache/apt'))
     free = []
@@ -961,7 +963,7 @@ def module_info(kernel):
     return info
 
 
-def verify_installed(value, kernel):
+def verify_installed(value, kernel, *, allow_candidate: bool = False):
     info = module_info(kernel)
     record = value['kernels'].get(kernel, {})
     phase = record.get('phase')
@@ -969,7 +971,8 @@ def verify_installed(value, kernel):
     expected_source = record.get('raw_srcversion') if phase == 'built' else record.get('srcversion')
     require(info is not None and expected_hash == info['sha256']
             and expected_source == info.get('srcversion')
-            and phase in ('built', 'installed', 'loaded', 'ready'), 'Unattributable AWG module')
+             and (phase in ('installed', 'loaded', 'ready') or (allow_candidate and phase == 'built')),
+             'Unattributable AWG module')
     return info
 
 
@@ -1004,11 +1007,11 @@ def preflight(kernel, *, build_only=False):
         info = module_info(kernel)
         if info:
             require(value is not None, 'Foreign installed AWG module')
-            verify_installed(value, kernel)
+            verify_installed(value, kernel, allow_candidate=True)
     loaded = LOADED
     if loaded.exists():
         require(value is not None, 'Foreign loaded AWG module')
-        info = verify_installed(value, platform.release())
+        info = verify_installed(value, platform.release(), allow_candidate=True)
         require((loaded / 'version').read_text().strip() == VERSION
                 and (loaded / 'srcversion').read_text().strip() == info.get('srcversion'),
                 'Loaded AWG module identity mismatch')
@@ -1326,7 +1329,7 @@ def record_installed(kernel):
 def mark_ready(kernel):
     with module_lock():
         value = inspect_state()
-        info = verify_installed(value, kernel)
+        info = verify_installed(value, kernel, allow_candidate=True)
         guard(MODULES_LOAD_FILE)
         require(MODULES_LOAD_FILE.read_text().strip() == MODULE, 'AWG module persistence is missing')
         require((LOADED / 'version').read_text().strip() == VERSION
@@ -1352,7 +1355,7 @@ def prepare(kernel, archive):
         info = module_info(kernel)
         changed = info is None
         if info:
-            verify_installed(value, kernel)
+            verify_installed(value, kernel, allow_candidate=True)
             if value['kernels'][kernel]['phase'] == 'built':
                 run(['depmod', '-a', kernel])
         else:
@@ -1366,7 +1369,7 @@ def prepare(kernel, archive):
             run(['dkms', 'install', '-m', MODULE, '-v', DKMS_VERSION, '-k', kernel],
                 timeout=BUILD_TIMEOUT + COMMAND_TIMEOUT, pass_fds=(fd,), env=env)
             value = read_receipt()
-            info = verify_installed(value, kernel)
+            info = verify_installed(value, kernel, allow_candidate=True)
         if value['kernels'][kernel]['phase'] == 'built':
             stamp_installed(value, kernel, info)
         run(['modprobe', MODULE])

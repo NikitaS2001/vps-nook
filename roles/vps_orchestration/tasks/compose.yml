@@ -19,7 +19,7 @@
       no_log: true
 
     - name: "Compose | Rescue | Scrub rendered bootstrap state"
-      when: vps_orchestration_wg_easy_bootstrap_required | default(false) | bool
+      when: vps_orchestration_wg_easy_bootstrap_required is defined
       block:
         - name: "Compose | Rescue | Render and verify secret-free persistent Compose"
           block:
@@ -64,6 +64,37 @@
           failed_when: false
           no_log: true
 
+        # Completed SQLite setup does not prove that the initial container was
+        # recreated. Inspect it before deciding whether to disturb a clean one.
+        - name: "Compose | Rescue | Inspect resumed wg-easy environment"
+          ansible.builtin.command:
+            argv:
+              - docker
+              - inspect
+              - wg-easy
+              - --format
+              - "{{ '{{ range .Config.Env }}{{ println . }}{{ end }}' }}"
+          register: vps_orchestration_wg_easy_rescue_initial_env
+          changed_when: false
+          failed_when: false
+          no_log: true
+          when:
+            - not vps_orchestration_wg_easy_bootstrap_required | bool
+            - vps_orchestration_wg_easy_rescue_existing.rc == 0
+            - vps_orchestration_wg_easy_rescue_existing.stdout | length > 0
+
+        - name: "Compose | Rescue | Determine whether runtime needs scrubbing"
+          ansible.builtin.set_fact:
+            vps_orchestration_wg_easy_rescue_recreate_required: >-
+              {{ vps_orchestration_wg_easy_bootstrap_required | bool
+                 or vps_orchestration_wg_easy_rescue_existing.rc != 0
+                 or (vps_orchestration_wg_easy_rescue_existing.stdout | length > 0
+                     and (vps_orchestration_wg_easy_rescue_initial_env.rc != 0
+                          or vps_orchestration_wg_easy_rescue_initial_env.stdout_lines
+                              | select('match', '^INIT_')
+                              | reject('equalto', 'INIT_ENABLED=false') | list | length > 0)) }}
+          no_log: true
+
         - name: "Compose | Rescue | Remove potentially credential-bearing wg-easy"
           ansible.builtin.command:
             argv: [docker, rm, --force, wg-easy]
@@ -71,12 +102,16 @@
           changed_when: true
           failed_when: false
           no_log: true
-          when: >-
-            vps_orchestration_wg_easy_rescue_existing.rc != 0
-            or vps_orchestration_wg_easy_rescue_existing.stdout | length > 0
+          when:
+            - vps_orchestration_wg_easy_rescue_recreate_required | bool
+            - >-
+              vps_orchestration_wg_easy_rescue_existing.rc != 0
+              or vps_orchestration_wg_easy_rescue_existing.stdout | length > 0
 
         - name: "Compose | Rescue | Restore verified secret-free runtime"
-          when: not vps_orchestration_compose_scrub_failed | default(false) | bool
+          when:
+            - vps_orchestration_wg_easy_rescue_recreate_required | bool
+            - not vps_orchestration_compose_scrub_failed | default(false) | bool
           block:
             - name: "Compose | Rescue | Recreate from verified secret-free Compose"
               community.docker.docker_compose_v2:
@@ -130,6 +165,7 @@
             vps_orchestration_compose_cleanup_failed: >-
               {{ vps_orchestration_compose_scrub_failed | default(false) | bool
                  or vps_orchestration_wg_easy_rescue_existing.rc != 0
+                 or vps_orchestration_wg_easy_rescue_initial_env.rc | default(0) != 0
                  or vps_orchestration_wg_easy_rescue_remove.rc | default(0) != 0
                  or vps_orchestration_compose_recreate_failed | default(false) | bool
                  or vps_orchestration_wg_easy_rescue_container.rc != 0
@@ -172,6 +208,7 @@
           Persistent scrub failed={{ vps_orchestration_compose_scrub_failed | default(false) | bool }};
           remove rc={{ vps_orchestration_wg_easy_rescue_remove.rc | default('unavailable') }};
           recreate failed={{ vps_orchestration_compose_recreate_failed | default(false) | bool }};
+          initial environment query rc={{ vps_orchestration_wg_easy_rescue_initial_env.rc | default('unavailable') }};
           container query rc={{ vps_orchestration_wg_easy_rescue_container.rc | default('unavailable') }};
           environment query rc={{ vps_orchestration_wg_easy_rescue_env.rc | default('unavailable') }}.
           Caddy primary={{ vps_orchestration_caddy_primary_task | default('none') }}
@@ -182,4 +219,6 @@
              if (vps_orchestration_wg_easy_bootstrap_required | default(false) | bool
                  and not vps_orchestration_compose_cleanup_failed | default(false) | bool)
              else 'credential cleanup could not be verified'
-             if vps_orchestration_compose_cleanup_failed | default(false) | bool else '' }}
+             if vps_orchestration_compose_cleanup_failed | default(false) | bool
+             else 'persistent and runtime credential state is clean'
+             if vps_orchestration_wg_easy_bootstrap_required is defined else '' }}

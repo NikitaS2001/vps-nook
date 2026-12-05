@@ -73,9 +73,8 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "${TMP}/bin"
-# Execute the parsed transaction owners in Ansible. Only Docker, HTTP and the
-# two templates are sandbox boundaries; control flow and persisted operations
-# remain the owners' actual tasks.
+# Execute the parsed transaction owners in Ansible. Adapt Docker, HTTP and the
+# templates; inject file faults only in their named scenarios.
 python3 - "${ROLE}" "${TMP}" <<'PY'
 import os
 from pathlib import Path
@@ -106,7 +105,7 @@ case "$1" in
         [[ "$(cat "${tree}/Caddyfile")" == new-managed ]]
       fi
     done
-    [[ "${COMPOSE_FAULT}" != caddy-validate ]] || exit 62 ;;
+    [[ "${COMPOSE_FAULT}" != caddy-validate && "${COMPOSE_FAULT}" != completed-caddy-* ]] || exit 62 ;;
   inspect)
     if [[ "$*" == *State.Running* ]]; then echo true
     elif [[ "$*" == *Config.Env* ]]; then
@@ -115,10 +114,11 @@ case "$1" in
     else exit 2; fi ;;
   ps) [[ "${COMPOSE_FAULT}" != inspect ]] || exit 70; test ! -f "${COMPOSE_PROJECT}/runtime-env" || echo fixture-id ;;
   rm)
-    [[ "${COMPOSE_FAULT}" != remove ]] || exit 71
+    [[ "${COMPOSE_FAULT}" != remove && "${COMPOSE_FAULT}" != completed-caddy-remove ]] || exit 71
     [[ -f "${COMPOSE_PROJECT}/runtime-env" ]] || exit 1
     rm "${COMPOSE_PROJECT}/runtime-env" ;;
   exec)
+    touch "${COMPOSE_PROJECT}/reload-attempted"
     [[ "${COMPOSE_FAULT}" != caddy-reload && "${COMPOSE_FAULT}" != caddy-rollback ]] || {
       if [[ ! -f "${COMPOSE_PROJECT}/reload-failed" ]]; then
         touch "${COMPOSE_PROJECT}/reload-failed"; exit 63
@@ -156,11 +156,11 @@ esac
 """)
 docker.chmod(0o700)
 
-def adapt(tasks):
+def adapt(tasks, scenario):
     for task in tasks:
         for section in ("block", "rescue", "always"):
             if section in task:
-                adapt(task[section])
+                adapt(task[section], scenario)
         if "ansible.builtin.template" in task:
             module = task["ansible.builtin.template"]
             module["src"] = str(sandbox / module["src"])
@@ -177,26 +177,33 @@ def adapt(tasks):
                 task.pop(key, None)
         if "ansible.builtin.include_tasks" in task:
             task["ansible.builtin.include_tasks"] = str(sandbox / task["ansible.builtin.include_tasks"])
+        if scenario == "caddy-backup" and task.get("name") == "Compose | Caddy | Preserve prior managed file":
+            task["ansible.builtin.copy"]["src"] = "{{ project_root }}/missing-prior-file"
 
-for name in ("compose.yml", "compose_prepare.yml", "compose_lifecycle.yml", "caddy_transaction.yml"):
-    tasks = yaml.safe_load((role / "tasks" / name).read_text())
-    adapt(tasks)
-    (sandbox / name).write_text(yaml.safe_dump(tasks, sort_keys=False))
-
-scenarios = ("start", "caddy-validate", "caddy-reload", "caddy-rollback",
+scenarios = ("start", "caddy-validate", "caddy-backup", "caddy-reload", "caddy-rollback",
              "bootstrap", "recreate", "remove", "inspect", "inspect-env",
              "scrub", "cleanup", "resecure-start", "resecure-auth",
-             "success", "completed", "malformed")
+             "success", "completed", "malformed",
+             "completed-caddy-dirty", "completed-caddy-clean", "completed-caddy-remove")
 for scenario in scenarios:
+    for name in ("compose.yml", "compose_prepare.yml", "compose_lifecycle.yml", "caddy_transaction.yml"):
+        tasks = yaml.safe_load((role / "tasks" / name).read_text())
+        adapt(tasks, scenario)
+        (sandbox / name).write_text(yaml.safe_dump(tasks, sort_keys=False))
     project = sandbox / scenario
     (project / "volumes/wg-easy").mkdir(parents=True, mode=0o700)
     with sqlite3.connect(project / "volumes/wg-easy/wg-easy.db") as db:
         db.execute("CREATE TABLE general_table (setup_step INTEGER)")
-        db.execute("INSERT INTO general_table VALUES (?)", (0 if scenario == "completed" else 1,))
+        db.execute("INSERT INTO general_table VALUES (?)", (0 if scenario.startswith("completed") else 1,))
         if scenario == "malformed":
             db.execute("ALTER TABLE general_table RENAME TO malformed_table")
     database = (project / "volumes/wg-easy/wg-easy.db").read_bytes()
     (project / "Caddyfile").write_text("old-managed\n")
+    if scenario.startswith("completed-caddy-"):
+        (project / "docker-compose.yml").write_text("      INIT_PASSWORD: fixture-secret\n")
+        (project / "runtime-env").write_text(
+            "SAFE=true\n" if scenario.endswith("-clean") else "INIT_PASSWORD=fixture-secret\n"
+        )
     (project / "caddy-id").write_text("retained-caddy\n")
     inode = (project / "Caddyfile").stat().st_ino
     (project / "Caddyfile.d").mkdir()
@@ -234,8 +241,11 @@ for scenario in scenarios:
     playbook.write_text(yaml.safe_dump(play, sort_keys=False))
     env = dict(os.environ, PATH=str(sandbox) + os.pathsep + os.environ["PATH"],
                COMPOSE_PROJECT=str(project), COMPOSE_FAULT=scenario)
-    result = subprocess.run(["ansible-playbook", "-i", "localhost,", str(playbook)],
-                            env=env, capture_output=True, timeout=90)
+    # A held descriptor represents the live file bind mount.
+    with (project / "Caddyfile").open("rb") as live_caddy:
+        result = subprocess.run(["ansible-playbook", "-i", "localhost,", str(playbook)],
+                                env=env, capture_output=True, timeout=90)
+        mounted_bytes = live_caddy.read()
     if scenario in ("scrub", "cleanup"):
         (sandbox / "compose_lifecycle.yml").write_text(original)
         (sandbox / "compose.yml").write_text(caller_original)
@@ -245,13 +255,19 @@ for scenario in scenarios:
     if scenario != "scrub":
         assert not init, f"compose scenario={scenario} exit={result.returncode} persisted_INIT=true"
     assert result.returncode == (0 if scenario in ("success", "completed") else 2), (scenario, result.returncode)
-    assert "fixture-secret" not in text, f"{scenario}: no_log leaked fixture credentials"
+    assert b"fixture-secret" not in result.stdout + result.stderr, f"{scenario}: no_log leaked fixture credentials"
     assert (project / "volumes/wg-easy/wg-easy.db").read_bytes() == database, scenario
     assert (project / "caddy-id").read_text() == "retained-caddy\n", f"{scenario}: credential scrub recreated Caddy"
     assert (project / "docker-compose.override.yml").read_bytes() == override, scenario
-    if scenario.startswith("caddy"):
-        assert (project / "Caddyfile").read_text() == "old-managed\n", scenario
-        assert (project / "Caddyfile").stat().st_ino == inode, scenario
+    if "caddy-" in scenario:
+        assert (project / "Caddyfile").read_text() == "old-managed\n", f"{scenario}: prior live bytes changed"
+        assert (project / "Caddyfile").stat().st_ino == inode, f"{scenario}: prior live inode changed"
+        assert mounted_bytes == b"old-managed\n", f"{scenario}: prior bytes changed on held descriptor"
+    if scenario == "caddy-backup":
+        assert "missing-prior-file" in text, f"{scenario}: backup fault not reached"
+        assert not (project / "reload-attempted").exists(), f"{scenario}: reloaded without changing live config"
+    if scenario == "completed-caddy-clean":
+        assert (project / "runtime-env").read_text() == "SAFE=true\n", f"{scenario}: clean runtime replaced"
     assert not list(project.glob(".Caddyfile.candidate.*")), scenario
     assert not list(project.glob(".Caddyfile.previous.*")), scenario
     assert not list(project.glob(".caddy-validate.*")), scenario
@@ -260,20 +276,25 @@ for scenario in scenarios:
         primary_codes = {"start": 61, "caddy-validate": 62, "caddy-reload": 63, "caddy-rollback": 63,
                          "bootstrap": 66, "recreate": 66, "remove": 66, "inspect": 66,
                          "inspect-env": 66, "scrub": 66, "cleanup": 67,
-                         "resecure-start": 65, "resecure-auth": 68}
+                         "resecure-start": 65, "resecure-auth": 68,
+                         "completed-caddy-dirty": 62, "completed-caddy-clean": 62, "completed-caddy-remove": 62}
         codes = re.findall(r"\(rc=(\d+)\)", text)
-        assert str(primary_codes[scenario]) in codes, (scenario, codes)
-        cleanup_failed = scenario in ("remove", "inspect", "inspect-env", "recreate", "scrub", "resecure-start")
+        if scenario != "caddy-backup":
+            assert str(primary_codes[scenario]) in codes, (scenario, codes)
+        cleanup_failed = scenario in ("remove", "inspect", "inspect-env", "recreate", "scrub", "resecure-start",
+                                      "completed-caddy-remove")
         actual_cleanup = re.findall(r"credential cleanup failed=(True|False)", text)
         assert str(cleanup_failed) in actual_cleanup, (scenario, "cleanup_failed", actual_cleanup)
         if scenario == "caddy-rollback":
             assert "64" in codes, (scenario, codes)
+        if scenario == "completed-caddy-remove":
+            assert "remove rc=71" in text, f"{scenario}: removal failure lost"
     if scenario == "scrub":
         assert compose.stat().st_mode & 0o777 == 0o600, scenario
         assert not (project / "runtime-env").exists(), scenario
     elif scenario not in ("inspect", "inspect-env", "malformed"):
         environment = project / "runtime-env"
-        assert not environment.exists() or "INIT_PASSWORD=" not in environment.read_text(), scenario
+        assert not environment.exists() or "INIT_PASSWORD=" not in environment.read_text(), f"{scenario}: runtime INIT remains"
     print(f"[PASS] compose-owner scenario={scenario} exit={result.returncode} "
           f"persisted_INIT={str(init).lower()} sqlite_unchanged=true primary_preserved=true")
 PY
@@ -307,7 +328,7 @@ case "${1:-}" in
                 printf 'READY\n' >"${READINESS_FIFO:?}"
                 read -r _ <"${READINESS_GATE:?}"
                 ;;
-            many-recent|stale|never)
+            many-recent|stale|never|future|future-with-stale|future-with-recent)
                 if [[ "${6:-}" == latest-handshakes ]]; then
                     case "${READINESS_SCENARIO}" in
                         many-recent)
@@ -320,6 +341,11 @@ case "${1:-}" in
                                 "$((READINESS_OLD - 2))" "${READINESS_OLD}" "$((READINESS_OLD - 1))"
                             ;;
                         never) printf 'peer-a 0\npeer-b 0\n' ;;
+                        future*) printf 'peer-future %s\n' "$((READINESS_NOW + 30))"
+                            case "${READINESS_SCENARIO}" in
+                                future-with-stale) printf 'peer-stale %s\n' "${READINESS_OLD}" ;;
+                                future-with-recent) printf 'peer-recent %s\n' "${READINESS_RECENT}" ;;
+                            esac ;;
                     esac
                 fi
                 ;;
@@ -356,26 +382,31 @@ export READINESS_OLD="$((READINESS_NOW - READINESS_STALE_AGE))"
 
 for READINESS_BACKEND in wg awg; do
     export READINESS_BACKEND
-    for READINESS_SCENARIO in missing tool-failure disappearing-readiness disappearing ready many-recent stale never; do
+    for READINESS_SCENARIO in missing tool-failure disappearing-readiness disappearing ready many-recent stale never \
+        future future-with-stale future-with-recent; do
         export READINESS_SCENARIO
         : >"${READINESS_LOG}"
         code=0
         timeout 20 bash "${ROOT}/scripts/synthetic-check.sh" >"${TMP}/synthetic.log" 2>&1 || code=$?
         if [[ "${READINESS_SCENARIO}" == ready || "${READINESS_SCENARIO}" == many-recent \
-            || "${READINESS_SCENARIO}" == stale || "${READINESS_SCENARIO}" == never ]]; then
+            || "${READINESS_SCENARIO}" == stale || "${READINESS_SCENARIO}" == never || "${READINESS_SCENARIO}" == future* ]]; then
             if [[ "${code}" != 0 ]]; then
                 printf '[FAIL] synthetic backend=%s scenario=%s expected=0 actual=%s\n' \
                     "${READINESS_BACKEND}" "${READINESS_SCENARIO}" "${code}" >&2
                 exit 1
             fi
-            if [[ "${READINESS_SCENARIO}" == many-recent ]]; then
+            if [[ "${READINESS_SCENARIO}" == many-recent || "${READINESS_SCENARIO}" == future-with-recent ]]; then
                 grep -Fq '[OK] recent WireGuard handshake (<= 1h)' "${TMP}/synthetic.log"
                 if grep -Fq '[WARN]' "${TMP}/synthetic.log"; then
                     echo 'recent synthetic handshake emitted a warning' >&2
                     exit 1
                 fi
             else
-                grep -Fq '[WARN]' "${TMP}/synthetic.log"
+                if ! grep -Fq '[WARN]' "${TMP}/synthetic.log"; then
+                    printf '[FAIL] synthetic backend=%s scenario=%s missing handshake warning\n' \
+                        "${READINESS_BACKEND}" "${READINESS_SCENARIO}" >&2
+                    exit 1
+                fi
             fi
             grep -Fq '[PASS]' "${TMP}/synthetic.log"
             grep -Fxq "exec wg-easy ${READINESS_BACKEND} show wg0 latest-handshakes" "${READINESS_LOG}"

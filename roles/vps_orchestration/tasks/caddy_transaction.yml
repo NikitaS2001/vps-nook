@@ -183,8 +183,10 @@
       changed_when: false
       failed_when: false
 
-    - name: "Compose | Caddy | Activate validated managed config"
-      when: vps_orchestration_caddy_activation_required | bool
+    - name: "Compose | Caddy | Secure prior bytes before activation"
+      when:
+        - vps_orchestration_caddy_activation_required | bool
+        - vps_orchestration_caddy_live.stat.exists
       block:
         - name: "Compose | Caddy | Create prior-file placeholder"
           ansible.builtin.tempfile:
@@ -192,7 +194,6 @@
             prefix: .Caddyfile.previous.
             state: file
           register: vps_orchestration_caddy_previous
-          when: vps_orchestration_caddy_live.stat.exists
 
         - name: "Compose | Caddy | Preserve prior managed file"
           ansible.builtin.copy:
@@ -200,8 +201,10 @@
             dest: "{{ vps_orchestration_caddy_previous.path }}"
             remote_src: true
             mode: '0600'
-          when: vps_orchestration_caddy_live.stat.exists
 
+    - name: "Compose | Caddy | Activate validated managed config"
+      when: vps_orchestration_caddy_activation_required | bool
+      block:
         # The live Caddyfile is a Docker *file* bind-mount. `mv` replaces the
         # inode, so a running Caddy keeps serving the old fd while
         # `.Caddyfile.active.sha256` tracks the new path. Truncate-and-write

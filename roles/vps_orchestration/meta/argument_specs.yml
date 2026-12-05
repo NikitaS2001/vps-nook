@@ -11,7 +11,9 @@ argument_specs:
         choices: [services, full]
         default: services
       wg_amnezia_enabled:
-        description: Prepare pinned AWG with distro DKMS on supported kernels without Secure Boot or automatic reboot
+        description:
+          - Prepare pinned AWG with distro DKMS on supported kernels without Secure Boot or automatic reboot.
+          - Use a native boolean or the string true or false (case-insensitive). Other aliases are rejected.
         type: bool
         default: false
       wg_amnezia_kernel_module:

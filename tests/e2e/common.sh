@@ -388,38 +388,42 @@ verify_traffic_mode() {
                 for family in iptables ip6tables; do
                     rules="$(timeout 10 docker exec wg-easy "${family}" -S FORWARD)" \
                         || exit "$?"
-                    policy=0
-                    hook=0
-                    while IFS= read -r line; do
-                        tokens=()
-                        read -r -a tokens <<<"${line}"
-                        if [[ "${tokens[0]:-}" == "-P" \
-                              && "${tokens[1]:-}" == "FORWARD" \
-                              && "${#tokens[@]}" -eq 3 ]]; then
-                            case "${tokens[2]:-}" in
-                                ACCEPT|DROP) policy=1 ;;
-                            esac
-                        fi
-                        if [[ "${tokens[0]:-}" == "-A" \
-                              && "${tokens[1]:-}" == "FORWARD" ]]; then
-                            ingress=0
-                            destination=0
-                            for ((index = 2; index + 1 < ${#tokens[@]}; index++)); do
-                                if [[ "${tokens[index]}" == "-i" \
-                                      && "${tokens[index + 1]}" == "wg0" ]]; then
-                                    ingress=1
-                                fi
-                                if [[ "${tokens[index]}" == "-j" \
-                                      && "${tokens[index + 1]}" == "WG_CLIENTS" ]]; then
-                                    destination=1
-                                fi
-                            done
-                            if [[ "${ingress}" == 1 && "${destination}" == 1 ]]; then
-                                hook=1
-                            fi
-                        fi
-                    done <<<"${rules}"
-                    [[ "${policy}" == 1 && "${hook}" == 0 ]] || exit 1
+                    python3 - "${rules}" <<'\''PY'\''
+import shlex
+import sys
+
+saw_forward_policy = False
+for line in sys.argv[1].splitlines():
+    tokens = shlex.split(line)
+    if not saw_forward_policy:
+        if tokens not in (["-P", "FORWARD", "ACCEPT"], ["-P", "FORWARD", "DROP"]):
+            raise SystemExit(2)
+        saw_forward_policy = True
+        continue
+    if tokens[:2] != ["-A", "FORWARD"]:
+        raise SystemExit(2)
+    # iptables -S prints base selectors before matches and a user-chain jump last.
+    # Extension operands (including option-like comments) are not base options.
+    if tokens[-2:] not in (["-j", "WG_CLIENTS"], ["--jump", "WG_CLIENTS"]):
+        continue
+    base = iter(tokens[2:-2])
+    for option in base:
+        inverted = option == "!"
+        if inverted:
+            option = next(base, "")
+        if option in ("-m", "--match"):
+            break
+        if option in ("-i", "--in-interface"):
+            if next(base, "") == "wg0" and not inverted:
+                raise SystemExit(1)
+        elif option in (
+            "-s", "--source", "--src", "-d", "--destination", "--dst",
+            "-o", "--out-interface", "-p", "--protocol",
+        ):
+            next(base, "")
+if not saw_forward_policy:
+    raise SystemExit(2)
+PY
                 done
             '\''' || fail "full firewall hooks could not be verified absent"
     fi

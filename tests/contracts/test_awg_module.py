@@ -1,7 +1,10 @@
 """Policy and persisted-state failures must stop module preparation."""
 import importlib.util
 import json
+import os
+from functools import partial
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -208,7 +211,7 @@ def test_load_failure_does_not_publish_ready(owner, monkeypatch):
     monkeypatch.setattr(owner, 'verify_dependency_payloads', lambda *args: None)
     monkeypatch.setattr(owner, 'read_receipt', lambda: value)
     monkeypatch.setattr(owner, 'module_info', lambda kernel: info)
-    monkeypatch.setattr(owner, 'verify_installed', lambda *args: info)
+    monkeypatch.setattr(owner, 'verify_installed', lambda *args, **kwargs: info)
 
     def reject(argv, **kwargs):
         assert argv == ['modprobe', owner.MODULE]
@@ -226,7 +229,49 @@ def test_interrupted_install_reuses_verified_candidate(owner, monkeypatch):
                                  'raw_srcversion': 'known'}}}
     info = {'sha256': 'candidate', 'srcversion': 'known'}
     monkeypatch.setattr(owner, 'module_info', lambda kernel: info)
-    assert owner.verify_installed(value, kernel) == info
+    assert owner.verify_installed(value, kernel, allow_candidate=True) == info
+
+
+@pytest.mark.parametrize(('phase', 'matching'), [
+    pytest.param('built', True, id='built-matching'),
+    pytest.param('built', False, id='built-mismatch'),
+    pytest.param('installed', True, id='installed-matching'),
+    pytest.param('installed', False, id='installed-mismatch'),
+    pytest.param('loaded', True, id='loaded-matching'),
+    pytest.param('ready', True, id='ready-matching'),
+])
+def test_verify_update_requires_matching_installed_receipt(
+    owner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, matching: bool,
+) -> None:
+    kernel = '6.1.0-53-cloud-amd64'
+    digest = 'a' * 64
+    receipt_digest = digest if matching else 'b' * 64
+    record = dict(phase=phase, candidate_sha256=receipt_digest, raw_srcversion='known')
+    if phase != 'built':
+        record.update(module_sha256=receipt_digest, srcversion='known', vermagic=kernel,
+                      headers_package='fixture-1', compiler_package='fixture-2')
+    receipt = tmp_path / 'receipt.json'
+    receipt.write_text(json.dumps(dict(
+        schema=owner.SCHEMA, source_commit=owner.SOURCE_COMMIT, archive_sha256=owner.ARCHIVE_SHA256,
+        phase='source_verified', kernels={kernel: record},
+    )))
+    receipt.chmod(0o600)
+    before = receipt.read_bytes()
+    monkeypatch.setattr(owner, 'platform_check', lambda *args, **kwargs: None)
+    monkeypatch.setattr(owner, 'module_lock', fake_lock())
+    monkeypatch.setattr(owner, 'inspect_state', partial(
+        owner.read_receipt, receipt, expected_uid=os.geteuid(),
+    ))
+    monkeypatch.setattr(owner, 'module_info', lambda _: dict(sha256=digest, srcversion='known', vermagic=kernel))
+    monkeypatch.setattr(owner.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(owner.sys, 'argv', ['awg_module.py', 'verify-update', '--kernel', kernel])
+
+    if phase == 'built' or not matching:
+        with pytest.raises(owner.Refusal, match='Unattributable AWG module'):
+            owner.main()
+    else:
+        owner.main()
+    assert receipt.read_bytes() == before
 
 
 @pytest.fixture
@@ -386,24 +431,42 @@ def test_damaged_promoted_identity_is_not_repaired(owner, installed_candidate, p
     assert state.receipt.read_bytes() == before
 
 
-@pytest.mark.parametrize('value', ['true', '1', 'yes', 'unknown'])
-def test_reboot_refusal_before_hardening(owner, monkeypatch, value):
-    import subprocess
+@pytest.fixture
+def apt_config(owner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    parts = tmp_path / 'apt.conf.d'
+    parts.mkdir()
+    main = tmp_path / 'apt.conf'
+    monkeypatch.setattr(owner, 'run', partial(owner.run, env={
+        'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8',
+        'HOME': str(tmp_path), 'TMPDIR': str(tmp_path), 'XDG_CACHE_HOME': str(tmp_path),
+        'XDG_CONFIG_HOME': str(tmp_path), 'APT_CONFIG': str(main),
+    }))
+    return main
 
-    config = f'Unattended-Upgrade::Automatic-Reboot "{value}";\n'
+
+def write_reboot_policy(config: Path, policy: str) -> None:
+    config.write_text(f'Dir::Etc::main "/dev/null";\nDir::Etc::parts "{config.parent / "apt.conf.d"}";\n{policy}\n')
+
+
+@pytest.mark.parametrize(('policy', 'error'), [
+    pytest.param('Unattended-Upgrade::Automatic-Reboot "true";', 'automatic reboot', id='canonical'),
+    pytest.param('unattended-upgrade::automatic-reboot "true";', 'automatic reboot', id='lowercase'),
+    pytest.param('Unattended-Upgrade::Automatic-Reboot "1";', 'automatic reboot', id='one'),
+    pytest.param('Unattended-Upgrade::Automatic-Reboot "yes";', 'automatic reboot', id='yes'),
+    pytest.param('Unattended-Upgrade::Automatic-Reboot "unknown";', 'automatic reboot', id='unknown'),
+    pytest.param('Unattended-Upgrade::Automatic-Reboot "false" extra junk;', 'apt-config failed', id='query-error'),
+])
+def test_reboot_refusal_before_hardening(
+    owner: ModuleType, monkeypatch: pytest.MonkeyPatch, apt_config: Path, policy: str, error: str,
+) -> None:
+    write_reboot_policy(apt_config, policy)
     monkeypatch.setattr(owner.os, 'geteuid', lambda: 0)
     monkeypatch.setattr(owner.sys, 'argv', ['awg_module.py', 'pre-hardening'])
-    calls = []
+    monkeypatch.setattr(owner, 'swap_zram_state', lambda: (False, False))
+    monkeypatch.setattr(owner, 'signing_state', lambda: (False, False, 'none'))
 
-    def apt_config(argv, **kwargs):
-        calls.append(argv)
-        assert argv == ['apt-config', 'dump']
-        return subprocess.CompletedProcess(argv, 0, stdout=config, stderr='')
-
-    monkeypatch.setattr(owner, 'run', apt_config)
-    with pytest.raises(owner.Refusal, match='automatic reboot'):
+    with pytest.raises(owner.Refusal, match=error):
         owner.main()
-    assert calls == [['apt-config', 'dump']]
 
 
 def test_swap_zram_state_is_read_only(owner, tmp_path):
@@ -428,24 +491,16 @@ def test_swap_zram_state_is_read_only(owner, tmp_path):
 
 
 @pytest.mark.parametrize('state', [(True, False), (False, True)])
-def test_swap_zram_refused_before_hardening(owner, monkeypatch, state):
-    import subprocess
-
-    config = 'Unattended-Upgrade::Automatic-Reboot "false";\n'
+def test_swap_zram_refused_before_hardening(
+    owner: ModuleType, monkeypatch: pytest.MonkeyPatch, apt_config: Path, state: tuple[bool, bool],
+) -> None:
+    write_reboot_policy(apt_config, 'Unattended-Upgrade::Automatic-Reboot "false";')
     monkeypatch.setattr(owner.os, 'geteuid', lambda: 0)
     monkeypatch.setattr(owner.sys, 'argv', ['awg_module.py', 'pre-hardening'])
-    calls = []
-
-    def apt_config(argv, **kwargs):
-        calls.append(argv)
-        return subprocess.CompletedProcess(argv, 0, stdout=config, stderr='')
-
-    monkeypatch.setattr(owner, 'run', apt_config)
     monkeypatch.setattr(owner, 'swap_zram_state', lambda: state)
     monkeypatch.setattr(owner, 'signing_state', lambda: pytest.fail('signing probe must not run'))
     with pytest.raises(owner.Refusal, match='no active swap or zram'):
         owner.main()
-    assert calls == [['apt-config', 'dump']]
 
 
 def closure_fixture():

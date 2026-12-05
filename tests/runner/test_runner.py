@@ -1,7 +1,7 @@
 """Fault injection stays in tiny fixture suites, never recursively runs project checks."""
+from contextlib import ExitStack
 import os
 from pathlib import Path
-import select
 import signal
 import shutil
 import subprocess
@@ -18,15 +18,12 @@ from tests.contracts.test_tools import tool_argv
 pytestmark = pytest.mark.quick
 
 
-def write_vm_record(path, text):
+def write_vm_record(path, text, *, executable=Path("/usr/bin/qemu-system-x86_64")):
     from tests.qemu_owner import identity, write_private_json
     fields = text.splitlines()
     if path.suffix in (".record", ".intent") and len(fields) == 3:
         first, started, directory = fields
         directory = Path(directory)
-        executable = path.parent / "qemu-system-fixture"
-        if not executable.exists():
-            executable = Path("/usr/bin/qemu-system-x86_64")
         value = {"schema": 1, "phase": "running" if path.suffix == ".record" else "launching",
                  "directory": str(directory), "disk": str(directory / "disk.qcow2"),
                  "executable": str(executable),
@@ -43,37 +40,22 @@ def write_vm_record(path, text):
 
 
 @pytest.fixture
-def vm_children(tmp_path):
+def vm_children(tmp_path, qemu_fixture_executable, qemu_fixture_process):
     registry = tmp_path / "registry"
     registry.mkdir(mode=0o700)
-    executable = registry / "qemu-system-fixture"
-    shutil.copy2(sys.executable, executable)
-    children = []
-
     def start(name):
         directory = registry / name
         directory.mkdir(mode=0o700)
         (directory / "disk.qcow2").write_bytes(b"owned fixture disk\n")
-        child = subprocess.Popen([str(executable), "-u", "-c",
-                                  "import time; print('ready', flush=True); time.sleep(300)",
-                                  "-drive", f"file={directory}/disk.qcow2,if=virtio,format=qcow2"],
-                                 stdout=subprocess.PIPE, start_new_session=True)
-        children.append(child)
-        assert select.select([child.stdout], [], [], 5)[0], "fixture child readiness timeout"
-        assert child.stdout.readline() == b"ready\n"
+        child = children.enter_context(qemu_fixture_process(directory))
         write_vm_record(directory / "qemu.pid", str(child.pid))
         record_path = registry / f"{name}.record"
-        write_vm_record(record_path, f"{child.pid}\n{process_identity(child.pid)}\n{directory}\n")
+        write_vm_record(record_path, f"{child.pid}\n{process_identity(child.pid)}\n{directory}\n",
+                        executable=qemu_fixture_executable)
         return directory, child, record_path
 
-    try:
+    with ExitStack() as children:
         yield registry, start
-    finally:
-        for child in children:
-            if child.poll() is None:
-                child.kill()  # Only our own live, unreaped Popen children.
-            child.wait(timeout=5)
-            child.stdout.close()
 
 
 @pytest.fixture
@@ -290,12 +272,13 @@ def test_vm_wrong_ownership_rejected(tmp_path):
 
 @pytest.mark.parametrize("record", ["", "partial\n", "partial\nrecord\n"],
                          ids=["empty", "one-line", "two-line"])
-def test_incomplete_vm_record_uses_valid_intent(vm_children, record):
+def test_incomplete_vm_record_uses_valid_intent(vm_children, record, qemu_fixture_executable):
     registry, start = vm_children
     directory, child, record_path = start("recover")
     _, other, _ = start("other")
     intent = registry / "recover.intent"
-    write_vm_record(intent, f"{directory / 'qemu.pid'}\n{process_identity(child.pid)}\n{directory}\n")
+    write_vm_record(intent, f"{directory / 'qemu.pid'}\n{process_identity(child.pid)}\n{directory}\n",
+                    executable=qemu_fixture_executable)
     write_vm_record(record_path, record)
     cleanup_vms(registry, grace=0.1)
     assert child.wait(timeout=5) == -signal.SIGTERM
@@ -304,18 +287,15 @@ def test_incomplete_vm_record_uses_valid_intent(vm_children, record):
 
 
 @pytest.mark.parametrize("race_stage", ["cmdline", "sigterm"])
-def test_vm_exit_race_during_cleanup(tmp_path, monkeypatch, race_stage):
+def test_vm_exit_race_during_cleanup(tmp_path, monkeypatch, race_stage, qemu_fixture_executable, qemu_fixture_process):
     import tests.qemu_owner as owner
 
-    executable = tmp_path / "qemu-system-fixture"
-    shutil.copy2(sys.executable, executable)
     directory = tmp_path / "vm"
-    directory.mkdir()
-    child = subprocess.Popen([str(executable), "-c", "import time; time.sleep(300)",
-                              "-drive", f"file={directory}/disk.qcow2"], start_new_session=True)
-    try:
+    directory.mkdir(mode=0o700)
+    with qemu_fixture_process(directory) as child:
         started = process_identity(child.pid)
-        write_vm_record(tmp_path / "vm.record", f"{child.pid}\n{started}\n{directory}\n")
+        write_vm_record(tmp_path / "vm.record", f"{child.pid}\n{started}\n{directory}\n",
+                        executable=qemu_fixture_executable)
         if race_stage == "cmdline":
             original_snapshot = owner.snapshot
             checked = False
@@ -341,10 +321,6 @@ def test_vm_exit_race_during_cleanup(tmp_path, monkeypatch, race_stage):
             monkeypatch.setattr(owner.signal, "pidfd_send_signal", signal_after_exit)
         cleanup_vms(tmp_path, grace=0.1)
         assert child.poll() is not None
-    finally:
-        if child.poll() is None:
-            child.kill()
-            child.wait()
 
 
 @pytest.mark.parametrize("detached", [False, True], ids=["branch", "detached-merge"])
@@ -579,30 +555,22 @@ def test_wait(tmp_path):
 
 
 @pytest.mark.parametrize("record_kind", ["record", "intent"])
-def test_daemonized_vm_cleanup_after_state_removed(tmp_path, record_kind):
-    # A process with a QEMU-shaped argv is sufficient to prove ownership checks;
-    # real KVM behavior belongs to test_vm.
-    executable = tmp_path / "qemu-system-fixture"
-    shutil.copy2(sys.executable, executable)
+def test_daemonized_vm_cleanup_after_state_removed(tmp_path, record_kind, qemu_fixture_executable, qemu_fixture_process):
     directory = tmp_path / "deleted-vm"
-    directory.mkdir()
-    child = subprocess.Popen([str(executable), "-c", "import time; time.sleep(300)",
-                              "-drive", f"file={directory}/disk.qcow2"], start_new_session=True)
-    try:
+    directory.mkdir(mode=0o700)
+    with qemu_fixture_process(directory) as child:
         started = process_identity(child.pid)
         if record_kind == "record":
-            write_vm_record(tmp_path / "vm.record", f"{child.pid}\n{started}\n{directory}\n")
+            write_vm_record(tmp_path / "vm.record", f"{child.pid}\n{started}\n{directory}\n",
+                            executable=qemu_fixture_executable)
         else:
             pidfile = tmp_path / "vm.pid"
             write_vm_record(pidfile, str(child.pid))
-            write_vm_record(tmp_path / "vm.intent", f"{pidfile}\n{started}\n{directory}\n")
+            write_vm_record(tmp_path / "vm.intent", f"{pidfile}\n{started}\n{directory}\n",
+                            executable=qemu_fixture_executable)
         directory.rmdir()
         cleanup_vms(tmp_path, grace=1)
         assert child.wait(timeout=5) == -signal.SIGTERM
-    finally:
-        if child.poll() is None:
-            child.kill()
-            child.wait()
 
 
 def test_new_unregistered_contract_rejected(source_root, tmp_path):
@@ -636,6 +604,63 @@ def test_setup(fixture): pass
     assert result.returncode == 1
     assert not list(root.glob("ephemeral*"))
     assert operator.read_text() == "operator input"
+
+
+def test_incomplete_launch_keeps_pidfile_and_intent_after_pytest_teardown(tiny_suite):
+    from tests.qemu_owner import identity, private_json, private_text
+
+    root, env = tiny_suite
+    witness = root / "recovery-witness.json"
+    (root / "test_fixture.py").write_text('''from pathlib import Path
+import sys
+
+import pytest
+
+@pytest.mark.quick
+def test_launch(command, tmp_path):
+    command([sys.executable, "-c", """
+import os
+from pathlib import Path
+import sys
+
+from tests.qemu_owner import identity, prepare_state, publish_external_intent, write_private_json
+
+registry = Path(os.environ["E2E_PROCESS_REGISTRY"])
+scratch = Path(os.environ["TMPDIR"])
+state = scratch / "guest"
+state.mkdir(mode=0o700)
+pidfile = registry / "startup.pid"
+pidfile.write_text(str(os.getpid()))
+prepare_state(state, "/usr/bin/qemu-system-fixture", pidfile)
+intent = registry / "startup.intent"
+publish_external_intent(state, intent)
+write_private_json(Path(sys.argv[1]), {
+    "scratch": str(scratch), "identity": identity(scratch),
+    "intent": str(intent), "pidfile": str(pidfile), "pid": os.getpid(),
+})
+""", RECOVERY_WITNESS], cwd=tmp_path)
+'''.replace("RECOVERY_WITNESS", repr(str(witness))))
+    result = subprocess.run([sys.executable, "-m", "pytest"], cwd=root, env=env,
+                            capture_output=True, text=True, timeout=20)
+    captured = private_json(witness)
+    scratch = Path(captured["scratch"])
+    pid = captured["pid"]
+    try:
+        assert result.returncode == 1
+        assert "Startup QEMU identity missing; possible orphan" in result.stdout
+        assert process_identity(pid) is None
+        assert identity(scratch) == captured["identity"]
+        intent_path = Path(captured["intent"])
+        assert intent_path.is_file(), "pytest teardown discarded the launch intent needed for guarded recovery"
+        intent = private_json(intent_path)
+        assert intent["phase"] == "launching" and intent["pidfile"] == captured["pidfile"]
+        assert private_text(Path(intent["pidfile"]), expected_parent=intent["pidfile_parent_identity"]) == str(pid)
+        assert private_json(intent_path.parent / "cleanup.status")["state"] == "failed"
+    finally:
+        assert scratch.parent == Path("/tmp") and scratch.name.startswith("nook-")
+        assert identity(scratch) == captured["identity"] and process_identity(pid) is None
+        shutil.rmtree(scratch)
+        assert not os.path.lexists(scratch)
 
 
 @pytest.mark.parametrize("boundary", ["script-and-registration", "native-case", "ssh-matrix"])
@@ -911,15 +936,14 @@ def test_qemu_shell_traps_use_shared_owned_cleanup():
 
 
 @pytest.mark.parametrize("state", ["failed", "pending", "missing", "malformed"])
-def test_short_state_preserves_private_root_when_cleanup_status_incomplete(tmp_path, state):
+def test_short_state_preserves_private_root_when_cleanup_status_incomplete(state):
     import tests.support as support
     from tests.qemu_owner import identity
-    registry = tmp_path / "process-registry"
-    registry.mkdir(mode=0o700)
     retained = None
     original = None
     try:
-        with support.short_state(registry) as retained:
+        with support.short_state(with_registry=True) as retained:
+            registry = retained / support.PROCESS_REGISTRY
             original = identity(retained)
             owner = support._SCRATCH_OWNERS[str(registry)]
             owner.begin()
@@ -934,14 +958,13 @@ def test_short_state_preserves_private_root_when_cleanup_status_incomplete(tmp_p
         if retained is not None and retained.is_dir():
             assert retained.parent == Path("/tmp") and retained.name.startswith("nook-")
             assert identity(retained) == original
-            retained.rmdir()  # exact verified empty test-owned root; no VM/files
+            shutil.rmtree(retained)  # exact test-owned root and its synthetic registry; no VM
 
 
-def test_short_state_complete_registry_removes_root(tmp_path):
+def test_short_state_complete_registry_removes_root():
     import tests.support as support
-    registry = tmp_path / "process-registry"
-    registry.mkdir(mode=0o700)
-    with support.short_state(registry) as directory:
+    with support.short_state(with_registry=True) as directory:
+        registry = directory / support.PROCESS_REGISTRY
         owner = support._SCRATCH_OWNERS[str(registry)]
         owner.begin()
         owner.finish(True)
@@ -951,12 +974,11 @@ def test_short_state_complete_registry_removes_root(tmp_path):
 def test_short_state_pending_writer_failure_cannot_use_stale_complete(tmp_path, monkeypatch):
     import tests.support as support
     from tests.qemu_owner import identity
-    registry = tmp_path / "process-registry"
-    registry.mkdir(mode=0o700)
     retained = None
     original = None
     try:
-        with support.short_state(registry) as retained:
+        with support.short_state(with_registry=True) as retained:
+            registry = retained / support.PROCESS_REGISTRY
             original = identity(retained)
             previous = (registry / "cleanup.status").read_bytes()
             def failed_writer(*args):
@@ -972,20 +994,19 @@ def test_short_state_pending_writer_failure_cannot_use_stale_complete(tmp_path, 
         if retained is not None and retained.is_dir():
             assert retained.parent == Path("/tmp") and retained.name.startswith("nook-")
             assert identity(retained) == original
-            retained.rmdir()
+            shutil.rmtree(retained)
 
 
 @pytest.mark.parametrize("failure", ["group", "vm", "final-status"])
 def test_scratch_cleanup_failure_preserves_root_and_denies_next_launch(tmp_path, monkeypatch, failure):
     import tests.support as support
     from tests.qemu_owner import identity
-    registry = tmp_path / "process-registry"
-    registry.mkdir(mode=0o700)
     retained = None
     original = None
     called = []
     try:
-        with support.short_state(registry) as retained:
+        with support.short_state(with_registry=True) as retained:
+            registry = retained / support.PROCESS_REGISTRY
             original = identity(retained)
             original_writer = support.write_private_json
             def group_cleanup(*args):
@@ -1015,7 +1036,7 @@ def test_scratch_cleanup_failure_preserves_root_and_denies_next_launch(tmp_path,
         if retained is not None and retained.is_dir():
             assert retained.parent == Path("/tmp") and retained.name.startswith("nook-")
             assert identity(retained) == original
-            retained.rmdir()
+            shutil.rmtree(retained)
 
 
 def test_scratch_removal_failure_does_not_mask_primary(tmp_path, monkeypatch):

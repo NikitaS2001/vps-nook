@@ -5,6 +5,8 @@
     state: present
     update_cache: true
     cache_valid_time: 3600
+  # On AWG hosts, the authenticated dependency transaction owns kmod.
+  when: not (wg_amnezia_enabled | bool)
   tags: [docker, compose, traffic_mode]
 
 - name: "Netfilter | Prepare | Install verified AmneziaWG module"

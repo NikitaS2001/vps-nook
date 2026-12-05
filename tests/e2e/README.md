@@ -285,6 +285,10 @@ JUnit artifacts. Release acceptance includes both groups.
 
 Private guest state, `nook-pytest-logs.*` diagnostics, and sentinel cleanup
 remain pytest-owned for both groups.
+If process cleanup cannot be confirmed, pytest retains the private
+`/tmp/nook-*` scratch root and its `process-registry/` together. Keep both
+for guarded recovery: a launch intent binds the startup pidfile to that
+registry's directory identity. Do not move or delete either before cleanup.
 For direct failure diagnosis only, set `E2E_KEEP_STATE_ON_FAILURE=1` with an
 empty private `QEMU_STATE_DIR`.
 The owned QEMU stays alive for diagnosis. The harness stops the host serial observer.
@@ -336,9 +340,9 @@ The harness prepares client tools only after production module installation.
 `pytest -m qemu` runs these cases sequentially, with retained-peer rerun/reboot checks.
 A successful module build alone does not satisfy their packet, DNS, HTTPS or policy assertions.
 
-The Debian pin uses the official 2026-10-23 daily build.
-It contains the current `libexpat1` security version needed by the authenticated dependency closure.
-The previous dated image contains a retired version and fails AWG feasibility.
+The Debian pin uses the official October 26, 2026 daily build `20261026-2643`.
+It replaced a stock image whose installed `libssl3` version was no longer
+available in the signed distro archives for exact-version authentication.
 Refreshing this test image does not permit package upgrades or waive archive authentication.
 
 For manual runs, `QEMU_RAM_MIB` defaults to 2048.

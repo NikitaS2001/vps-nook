@@ -18,6 +18,7 @@ class CommandFailure(RuntimeError):
 
 
 _SCRATCH_OWNERS = {}
+PROCESS_REGISTRY = "process-registry"
 
 
 class ScratchOwner:
@@ -65,14 +66,17 @@ class ScratchOwner:
 
 
 @contextmanager
-def short_state(registry=None):
+def short_state(*, with_registry: bool = False):
     # Linux SSH ControlPath is 108 bytes: runtime scratch remains short/private.
     directory = Path(tempfile.mkdtemp(prefix="nook-", dir="/tmp"))
     original = identity(directory)
     owner = None
-    key = str(Path(registry).absolute()) if registry is not None else None
+    registry = directory / PROCESS_REGISTRY if with_registry else None
+    key = None
     try:
-        if key is not None:
+        if registry is not None:
+            key = str(registry)
+            registry.mkdir(mode=0o700)
             if key in _SCRATCH_OWNERS:
                 raise OwnerError("Scratch registry already has an active owner")
             owner = ScratchOwner(registry, directory)

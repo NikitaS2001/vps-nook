@@ -1,4 +1,10 @@
 ---
+- name: "VPS Orchestration | Preflight | Validate the VPN backend flag"
+  ansible.builtin.assert:
+    that: (wg_amnezia_enabled | string | lower) in ['true', 'false']
+    fail_msg: "wg_amnezia_enabled must be true or false"
+  tags: [always]
+
 - name: "VPS Orchestration | Preflight | Inspect encrypted services vault"
   ansible.builtin.stat:
     path: "{{ vps_services_vault_path | default(playbook_dir ~ '/group_vars/all/vault_services.yml') }}"

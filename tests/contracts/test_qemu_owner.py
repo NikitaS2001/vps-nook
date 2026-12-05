@@ -2,10 +2,8 @@
 import os
 from pathlib import Path
 import select
-import shutil
 import signal
 import subprocess
-import sys
 
 import pytest
 
@@ -15,31 +13,18 @@ pytestmark = pytest.mark.quick
 
 
 @pytest.fixture
-def fake_qemu(tmp_path):
-    executable = tmp_path / "qemu-system-fixture"
-    shutil.copy2(sys.executable, executable)
+def fake_qemu(tmp_path, qemu_fixture_executable, qemu_fixture_process):
     directory = tmp_path / "state"
     directory.mkdir(mode=0o700)
     owner.init_state(directory)
     (directory / "disk.qcow2").write_bytes(b"owned fake disk\n")
-    owner.prepare_state(directory, executable)
-    child = subprocess.Popen([str(executable), "-u", "-c",
-                              "import time; print('ready', flush=True); time.sleep(300)",
-                              "-drive", f"file={directory}/disk.qcow2,if=virtio,format=qcow2"],
-                             stdout=subprocess.PIPE, start_new_session=True)
-    try:
-        assert select.select([child.stdout], [], [], 5)[0], "fake child readiness timeout"
-        assert child.stdout.readline() == b"ready\n"
+    owner.prepare_state(directory, qemu_fixture_executable)
+    with qemu_fixture_process(directory) as child:
         pidfile = directory / "qemu.pid"
         pidfile.write_text(str(child.pid))
         pidfile.chmod(0o600)
         record = owner.publish_state(directory)
         yield directory, child, record
-    finally:
-        if child.poll() is None:
-            child.kill()  # live, unreaped Popen-owned child, never a daemon pidfile PID
-        child.wait(timeout=5)
-        child.stdout.close()
 
 
 def test_bash_manual_wrapper_without_external_registry_stops_owned_vm(source_root, fake_qemu):
@@ -81,13 +66,11 @@ def test_pidfd_unavailable_never_falls_back_to_numeric_signal(fake_qemu, monkeyp
     assert directory.is_dir()
 
 
-def test_missing_startup_pidfile_preserves_possible_orphan_state(tmp_path):
+def test_missing_startup_pidfile_preserves_possible_orphan_state(tmp_path, qemu_fixture_executable):
     directory = tmp_path / "state"
     directory.mkdir(mode=0o700)
     owner.init_state(directory)
-    executable = tmp_path / "qemu-system-fixture"
-    shutil.copy2(sys.executable, executable)
-    owner.prepare_state(directory, executable)
+    owner.prepare_state(directory, qemu_fixture_executable)
     with pytest.raises(owner.OwnerError):
         owner.cleanup_state(directory)
     assert directory.is_dir()
