@@ -97,6 +97,58 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  kernel-upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: debian
+            image: https://cloud.debian.org/images/cloud/bookworm/daily/20261026-2643/debian-12-genericcloud-amd64-daily-20261026-2643.qcow2
+            sha256: 24036a8b79cbb11d809752c60f2f885b1a3b02b1d663faa0b648eb87bd7a256e
+          - os: ubuntu
+            image: https://cloud-images.ubuntu.com/noble/20260926/noble-server-cloudimg-amd64.img
+            sha256: 6a81c37564db9b1ee84e141922625e1d7c5b389b99bb3c572e0243607d5bb4d2
+    name: kernel-upgrade / ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install test prerequisites
+        run: sudo apt-get update && sudo apt-get install -y strace genisoimage qemu-system-x86 qemu-utils
+
+      - name: Bootstrap development tools
+        run: scripts/bootstrap.sh
+
+      - name: Enable KVM access
+        run: sudo chmod a+rw /dev/kvm
+
+      - name: Run forward kernel update gate
+        run: >
+          .venv/bin/pytest -m kernel_upgrade
+          -k "awg-kernel-upgrade-${{ matrix.os }}"
+          --junitxml=reports/kernel-upgrade-${{ matrix.os }}.xml
+        env:
+          QEMU_IMAGE: ${{ matrix.image }}
+          QEMU_IMAGE_SHA256: ${{ matrix.sha256 }}
+          E2E_ARTIFACT_DIR: ${{ github.workspace }}/reports/kernel-upgrade-${{ matrix.os }}
+
+      - name: Collect sanitized kernel artifacts
+        if: always()
+        run: |
+          mkdir -p reports
+          cp -a tests/e2e/artifacts/kernel-upgrade-*/. reports/ 2>/dev/null || true
+
+      - name: Upload kernel-upgrade summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weekly-kernel-upgrade-${{ matrix.os }}-evidence
+          path: reports/
+          if-no-files-found: error
+          retention-days: 7
+
   lifecycle:
     runs-on: ubuntu-24.04
     timeout-minutes: 90

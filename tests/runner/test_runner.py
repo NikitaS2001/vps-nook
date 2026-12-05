@@ -119,7 +119,8 @@ def test_bootstrap_help(source_root, tmp_path):
 
 
 @pytest.mark.parametrize("mutation", ["missing", "duplicate", "renamed", "vm", "extension-missing",
-                                     "extension-in-core", "extension-core-marker", "extension-disabled"])
+                                     "extension-in-core", "extension-core-marker", "extension-disabled",
+                                     "kernel-upgrade-missing", "kernel-upgrade-wrong-marks", "lifecycle-wrong-marks"])
 def test_registry_rejects_loss(source_root, mutation):
     from dataclasses import replace
     contracts, vms = CONTRACTS, VMS
@@ -139,6 +140,14 @@ def test_registry_rejects_loss(source_root, mutation):
     elif mutation == "extension-disabled":
         vms = tuple(replace(case, argv=tuple(arg for arg in case.argv if arg != "--vaultwarden-test"))
                     if case.id == "extension-vaultwarden" else case for case in vms)
+    elif mutation == "kernel-upgrade-missing":
+        vms = tuple(case for case in vms if not case.id.startswith("awg-kernel-upgrade-"))
+    elif mutation == "kernel-upgrade-wrong-marks":
+        vms = tuple(replace(case, marks=("qemu",)) if case.id.startswith("awg-kernel-upgrade-") else case
+                    for case in vms)
+    elif mutation == "lifecycle-wrong-marks":
+        vms = tuple(replace(case, marks=("kernel_upgrade",))
+                    if case.id == "lifecycle-upgrade-restore" else case for case in vms)
     else:
         vms = vms[:-1]
     with pytest.raises(ValueError):

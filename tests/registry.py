@@ -69,6 +69,13 @@ VMS += tuple(
     for os_id, (image, checksum, _, _) in FRESH_IMAGES.items()
 )
 
+VMS += tuple(
+    Case(f"awg-kernel-upgrade-{os_id}", ("kernel_upgrade",), ("bash", "tests/e2e/awg-kernel-upgrade.sh"), 5400,
+         (("QEMU_IMAGE", image), ("QEMU_IMAGE_SHA256", checksum), ("QEMU_USER", user),
+          ("QEMU_RAM_MIB", ram), ("NOOK_VPN_BACKEND", "awg")))
+    for os_id, (image, checksum, user, ram) in FRESH_IMAGES.items()
+)
+
 # Historical boundaries are independent of registration so deleting a script
 # together with its entry still fails validation.
 HISTORICAL_CONTRACTS = frozenset({
@@ -114,7 +121,8 @@ NATIVE = {
 def validate_registry(root: Path, contracts=CONTRACTS, vms=VMS):
     cases = (*contracts, *vms)
     required_vms = {'qemu-services', 'extension-vaultwarden', 'remote-ssh', 'lifecycle-upgrade-restore',
-                    'controller-debian-awg', 'controller-ubuntu-awg'} | {
+                    'controller-debian-awg', 'controller-ubuntu-awg',
+                    'awg-kernel-upgrade-debian', 'awg-kernel-upgrade-ubuntu'} | {
         f'fresh-{os_id}-{backend}-{policy}'
         for os_id in ('debian', 'ubuntu') for backend in ('wg', 'awg') for policy in ('services', 'full')
     }
@@ -132,8 +140,12 @@ def validate_registry(root: Path, contracts=CONTRACTS, vms=VMS):
     present = {str(path.relative_to(root)) for path in (root / "tests/validation").glob("*.sh")}
     if set(registered) != present or len(registered) != len(set(registered)):
         raise ValueError("Bash contract registration is incomplete or duplicated")
-    if {case.marks for case in vms} != {("qemu",), ("extension",), ("lifecycle",), ("remote",)}:
-        raise ValueError("required VM scenario is missing")
+    allowed_vm_marks = {("qemu",), ("extension",), ("lifecycle",), ("remote",), ("kernel_upgrade",)}
+    marks = {case.marks for case in vms}
+    if not marks <= allowed_vm_marks:
+        raise ValueError("unexpected VM scenario marks: " + repr(sorted(marks - allowed_vm_marks)))
+    if not allowed_vm_marks <= marks:
+        raise ValueError("required VM scenario marks are missing: " + repr(sorted(allowed_vm_marks - marks)))
     for case in cases:
         if not (root / case.argv[1]).is_file():
             raise ValueError("registered script is missing: " + case.id)

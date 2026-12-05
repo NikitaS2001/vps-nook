@@ -6,6 +6,7 @@
 #   tests/e2e/qemu-install.sh [--reboot-test] [--client-test]
 #       [--idempotency-test] [--bootstrap-timeout-test]
 #       [--stopped-container-test] [--invalid-caddy-test] [--vaultwarden-test]
+#       [--kernel-upgrade-test]
 #
 # Env:
 #   QEMU_IMAGE       cloud image URL or local .img/.qcow2 path
@@ -149,6 +150,7 @@ DO_BOOTSTRAP_TIMEOUT=false
 DO_STOPPED_CONTAINER=false
 DO_INVALID_CADDY=false
 DO_VAULTWARDEN=false
+DO_KERNEL_UPGRADE=false
 for arg in "$@"; do
     case "${arg}" in
         --reboot-test) DO_REBOOT=true ;;
@@ -158,6 +160,7 @@ for arg in "$@"; do
         --stopped-container-test) DO_STOPPED_CONTAINER=true ;;
         --invalid-caddy-test) DO_INVALID_CADDY=true; DO_IDEMPOTENCY=true ;;
         --vaultwarden-test) DO_VAULTWARDEN=true; DO_CLIENT_TEST=true ;;
+        --kernel-upgrade-test) DO_KERNEL_UPGRADE=true; DO_CLIENT_TEST=true; DO_IDEMPOTENCY=true ;;
         *) fail "Unknown argument: ${arg}" ;;
     esac
 done
@@ -254,7 +257,7 @@ reboot_and_await_guest() {
         "${TMP_DIR}/id_ed25519" 'cat /proc/sys/kernel/random/boot_id')"
     BOOT_FIXTURE_ARMED=true
     {
-        printf 'set -euo pipefail\numask 077\nmkdir -m 0700 %q\n' "${BOOT_GUEST_STATE}"
+        printf 'set -euo pipefail\numask 077\nmkdir -p -m 0700 %q\n' "${BOOT_GUEST_STATE}"
         printf 'cat >%q <<'"'"'READY_SCRIPT'"'"'\n' "${BOOT_GUEST_STATE}/ready.sh"
         printf 'set -euo pipefail\n'
         declare -f await_container_health
@@ -800,6 +803,149 @@ if [[ "${DO_REBOOT}" == "true" ]]; then
     [[ "${DO_CLIENT_TEST}" != true ]] || run_guest_client check
 fi
 
+if [[ "${DO_KERNEL_UPGRADE}" == "true" ]]; then
+    echo "[E2E] Qualifying a forward signed kernel update..."
+    admin="sysadmin@127.0.0.1"
+    artifacts="${E2E_ARTIFACT_DIR:-${ROOT_DIR}/tests/e2e/artifacts/kernel-upgrade-${QEMU_USER}}"
+    install -d -m 0700 "${artifacts}"
+    predicates="${artifacts}/predicates.log"
+    : >"${predicates}"
+    kernel_before="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'uname -r')"
+    sshd_before="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'sudo sha256sum /etc/ssh/sshd_config' | awk '{print $1}')"
+    echo "predicate.kernel_before=${kernel_before}" | tee -a "${predicates}"
+
+    echo "[E2E] Refreshing the distro archive index inside the guest..."
+    if ! run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'sudo apt-get update -qq' >"${artifacts}/kernel-apt-update.log" 2>&1; then
+        echo 'predicate.kernel_decision=APT_INDEX_FAILED' | tee -a "${predicates}" >&2
+        fail "kernel-upgrade gate could not refresh the signed distro archive index"
+    fi
+    run_remote_stdin "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo bash -s' \
+        >"${artifacts}/kernel-available.txt" <<'REMOTE'
+set -euo pipefail
+. /etc/os-release
+case "${ID}" in
+  debian)
+    image_pattern='^linux-image-6\.1\.0-[0-9]+-(cloud-)?amd64$'
+    header_pattern='^linux-headers-6\.1\.0-[0-9]+-(cloud-)?amd64$' ;;
+  ubuntu)
+    image_pattern='^linux-image-6\.8\.0-[0-9]+-generic$'
+    header_pattern='^linux-headers-6\.8\.0-[0-9]+-generic$' ;;
+  *) exit 3 ;;
+esac
+echo '[available]'
+apt-cache search --names-only "${image_pattern}" | awk '{print $1}' | sed 's/^linux-image-//' | sort -u
+echo '[headers]'
+apt-cache search --names-only "${header_pattern}" | awk '{print $1}' | sort -u
+REMOTE
+
+    decision="$(python3 - "${ROOT_DIR}" "${QEMU_USER}" "${kernel_before}" "${artifacts}/kernel-available.txt" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location(
+    "kernel_upgrade_plan", Path(sys.argv[1], "tests/e2e/kernel_upgrade_plan.py"))
+plan = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = plan
+spec.loader.exec_module(plan)
+available, headers, section = [], [], None
+for line in Path(sys.argv[4]).read_text().splitlines():
+    line = line.strip()
+    if line == "[available]":
+        section = available
+    elif line == "[headers]":
+        section = headers
+    elif line and section is not None:
+        section.append(line)
+result = plan.decide(distro=sys.argv[2], installed=sys.argv[3], available=available,
+                     headers=headers, apt_ok=True)
+print(f"outcome={result['outcome']}")
+print(f"target={result.get('target') or ''}")
+PY
+)"
+    kernel_outcome="$(printf '%s\n' "${decision}" | sed -n 's/^outcome=//p')"
+    kernel_target="$(printf '%s\n' "${decision}" | sed -n 's/^target=//p')"
+    echo "predicate.kernel_decision=${kernel_outcome}" | tee -a "${predicates}"
+    case "${kernel_outcome}" in
+        TARGET) ;;
+        NO_NEWER_ABI)
+            echo 'predicate.kernel_update=FAIL:NO_NEWER_ABI' | tee -a "${predicates}" >&2
+            fail "no strictly newer supported kernel is published for ${kernel_before}; refusing to record an unproven pass"
+            ;;
+        *) fail "kernel-upgrade gate refused: ${kernel_outcome}" ;;
+    esac
+    echo "predicate.kernel_target=${kernel_target}" | tee -a "${predicates}"
+
+    awg_version="$(sed -n "s/^VERSION = '\([^']*\)'$/\1/p" \
+        "${ROOT_DIR}/roles/vps_orchestration/files/awg_module.py")"
+    [[ -n "${awg_version}" ]] || fail "could not derive the pinned AWG module version"
+
+    echo "[E2E] Installing ${kernel_target} with matching headers through the signed distro path..."
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+         'linux-image-${kernel_target}' 'linux-headers-${kernel_target}'" \
+        >"${artifacts}/kernel-install.log" 2>&1 || fail "kernel package transaction failed"
+
+    echo "[E2E] Verifying hook evidence and the installed receipt for the target ABI before reboot..."
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo /usr/bin/python3 /usr/local/lib/vps-nook/awg_module.py verify-update --kernel '${kernel_target}'" \
+        >"${artifacts}/kernel-verify-update.log" 2>&1 || \
+        fail "AWG verify-update did not accept the target kernel receipt before reboot"
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo dkms status' \
+        >"${artifacts}/kernel-dkms-status.log"
+    awk -F', ' -v target="${kernel_target}" \
+        '$2 == target && /: installed$/ { found = 1 } END { exit found ? 0 : 1 }' \
+        "${artifacts}/kernel-dkms-status.log" || \
+        fail "DKMS did not report the pinned module installed for ${kernel_target}"
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "dpkg-query -W 'linux-image-${kernel_target}' 'linux-headers-${kernel_target}'" \
+        >"${artifacts}/kernel-package-versions.log"
+    echo 'predicate.kernel_hook_evidence=PASS' | tee -a "${predicates}"
+
+    echo "[E2E] Rebooting onto the target kernel..."
+    reboot_and_await_guest
+
+    booted="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'uname -r')"
+    [[ "${booted}" == "${kernel_target}" ]] || fail "guest booted ${booted}, expected ${kernel_target}"
+    module_version="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'cat /sys/module/amneziawg/version')"
+    module_srcversion="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'cat /sys/module/amneziawg/srcversion')"
+    [[ "${module_version}" == "${awg_version}" ]] || fail "loaded AWG module version mismatch: ${module_version}"
+    receipt_record="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels']['${kernel_target}'];print(r['phase'], r.get('srcversion',''))\"")"
+    receipt_phase="${receipt_record%% *}"
+    receipt_srcversion="${receipt_record#* }"
+    hook_ok="$(python3 - "${ROOT_DIR}" "${booted}" "${kernel_target}" "${receipt_phase}" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location(
+    "kernel_upgrade_plan", Path(sys.argv[1], "tests/e2e/kernel_upgrade_plan.py"))
+plan = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = plan
+spec.loader.exec_module(plan)
+print(plan.hook_evidence_ok(booted=sys.argv[2], target=sys.argv[3], module_loaded=True,
+                            receipt_phase=sys.argv[4]))
+PY
+)"
+    [[ "${hook_ok}" == "True" ]] || \
+        fail "target receipt phase '${receipt_phase}' does not prove the postinst hook for ${kernel_target}"
+    [[ "${receipt_srcversion}" == "${module_srcversion}" ]] || \
+        fail "loaded AWG identity ${module_srcversion} differs from the target receipt ${receipt_srcversion}"
+    echo "predicate.kernel_receipt=${receipt_phase}" | tee -a "${predicates}"
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo docker exec wg-easy $(vpn_executable) show wg0" >/dev/null || \
+        fail "AWG interface is not usable on the target kernel"
+    sshd_after="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'sudo sha256sum /etc/ssh/sshd_config' | awk '{print $1}')"
+    [[ "${sshd_after}" == "${sshd_before}" ]] || fail "administrator SSH identity changed across the kernel update"
+    [[ "${DO_CLIENT_TEST}" != true ]] || run_guest_client check
+    echo "predicate.kernel_after=${booted}" | tee -a "${predicates}"
+    echo "predicate.kernel_module_version=${module_version}" | tee -a "${predicates}"
+    echo "predicate.kernel_module_srcversion=${module_srcversion}" | tee -a "${predicates}"
+    echo 'predicate.kernel_update=PASS' | tee -a "${predicates}"
+fi
+
 if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
     install_reload_audit \
         "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
@@ -821,9 +967,16 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
     echo "[E2E] Re-running the installer to verify idempotency..."
     [[ "${DO_CLIENT_TEST}" != true ]] || run_guest_client check
     idempotency_log="${TMP_DIR}/idempotency.log"
-    run_repository_installer \
+    if ! run_repository_installer \
         "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" existing | \
-        tee "${idempotency_log}"
+        tee "${idempotency_log}"; then
+        if [[ -n "${E2E_ARTIFACT_DIR:-}" ]]; then
+            install -d -m 0700 "${E2E_ARTIFACT_DIR}"
+            grep -E '^(TASK|PLAY RECAP|fatal|failed=|changed=|ok=|\[ERROR\])' "${idempotency_log}" |
+                tail -40 >"${E2E_ARTIFACT_DIR}/installer-rerun-tail.log"
+        fi
+        fail "installer rerun failed after the forward kernel update"
+    fi
     echo "[E2E] Verifying the stack after the second installer run..."
     verify_deployment "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
     [[ "${DO_CLIENT_TEST}" != true ]] || run_guest_client check
@@ -848,6 +1001,11 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
         fail "Caddy active config changed on a no-change rerun"
     verify_task_skipped "${idempotency_log}" "Compose | Activate | Reload running Caddy" || \
         fail "Caddy reload was not skipped on a no-change rerun"
+    if [[ "${DO_KERNEL_UPGRADE}" == "true" ]]; then
+        verify_task_skipped "${idempotency_log}" \
+            "AmneziaWG | Prepare | Install verified AmneziaWG module" || \
+            fail "AWG preparation was not skipped on the post-upgrade no-change rerun"
+    fi
     [[ "$(remote_reload_count "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519")" == 0 ]] || \
         fail "Caddy reload was invoked on a no-change rerun"
     verify_wg_login "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
