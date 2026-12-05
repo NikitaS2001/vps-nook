@@ -133,12 +133,18 @@ jobs:
           QEMU_IMAGE: ${{ matrix.image }}
           QEMU_IMAGE_SHA256: ${{ matrix.sha256 }}
 
+      - name: Collect sanitized kernel artifacts
+        if: always()
+        run: |
+          mkdir -p reports
+          cp -a tests/e2e/artifacts/kernel-upgrade-*/. reports/ 2>/dev/null || true
+
       - name: Upload kernel-upgrade summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: weekly-kernel-upgrade-${{ matrix.os }}-junit
-          path: reports/kernel-upgrade-${{ matrix.os }}.xml
+          name: weekly-kernel-upgrade-${{ matrix.os }}-evidence
+          path: reports/
           if-no-files-found: error
           retention-days: 7
 
