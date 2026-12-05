@@ -1,4 +1,10 @@
 ---
+- name: "VPS Orchestration | Preflight | Validate the VPN backend flag"
+  ansible.builtin.assert:
+    that: (wg_amnezia_enabled | string | lower) in ['true', 'false']
+    fail_msg: "wg_amnezia_enabled must be true or false"
+  tags: [always]
+
 - name: "VPS Orchestration | Preflight | Inspect encrypted services vault"
   ansible.builtin.stat:
     path: "{{ vps_services_vault_path | default(playbook_dir ~ '/group_vars/all/vault_services.yml') }}"
@@ -49,6 +55,23 @@
       - wg_traffic_mode in ['services', 'full']
     fail_msg: "wg_traffic_mode must be exactly services or full"
   tags: [compose, traffic_mode]
+
+- name: "VPS Orchestration | Preflight | Check automatic AmneziaWG feasibility"
+  ansible.builtin.script:
+    cmd: "awg_module.py preflight"
+    executable: /usr/bin/python3
+  changed_when: false
+  when: wg_amnezia_enabled | bool
+  tags: [docker, compose, traffic_mode]
+
+- name: "VPS Orchestration | Preflight | Require supported AmneziaWG identities"
+  ansible.builtin.assert:
+    that:
+      - wg_amnezia_kernel_module == 'amneziawg'
+      - wg_amnezia_overrided_executable == 'awg'
+    fail_msg: "Automatic AWG preparation supports only the pinned amneziawg module and awg tools"
+  when: wg_amnezia_enabled | bool
+  tags: [docker, compose, traffic_mode]
 
 - name: "VPS Orchestration | Preflight | Validate traffic subnets"
   ansible.builtin.command:

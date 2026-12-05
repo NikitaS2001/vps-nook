@@ -103,6 +103,8 @@ run_case() {
     local adguard_domain="adguard.internal"
     local expected_rc=0
     local log_file
+    local task_prefix="${ROOT_DIR}/roles/vps_orchestration : "
+    local -a tasks
     local rc
 
     if [[ "${case_name}" == "mismatch" ]]; then
@@ -131,14 +133,18 @@ run_case() {
         fail "${case_name} emitted an Ansible parser error or traceback"
     fi
 
-    if [[ "$(grep -Ec '^TASK \[.* : VPS Orchestration \| Preflight \| Internal domains match the configured suffix\]' "${log_file}" || true)" -ne 1 ]]; then
+    mapfile -t tasks < <(sed -nE '/^(TASK|RUNNING HANDLER) /{s/ \*+$//;p;}' "${log_file}")
+    if [[ "${#tasks[@]}" -ne 3 \
+        || "${tasks[0]}" != "TASK [${task_prefix}Validating arguments against arg spec 'main' - "*"]" \
+        || "${tasks[1]}" != "TASK [${task_prefix}VPS Orchestration | Preflight | Validate the VPN backend flag]" \
+        || "${tasks[2]}" != "TASK [${task_prefix}VPS Orchestration | Preflight | Internal domains match the configured suffix]" ]]; then
         sed -n '1,220p' "${log_file}" >&2
-        fail "${case_name} did not run exactly one real tagged domain preflight"
+        fail "${case_name} did not run exactly argument validation, backend validation, then domain preflight"
     fi
 
-    if grep -E '^TASK \[.* : VPS Orchestration \|' "${log_file}" | grep -Fv 'Internal domains match the configured suffix' >/dev/null; then
+    if ! grep -Eq '^localhost[[:space:]]+:[[:space:]]+ok=[0-9]+[[:space:]]+changed=0[[:space:]]+unreachable=0[[:space:]]' "${log_file}"; then
         sed -n '1,220p' "${log_file}" >&2
-        fail "${case_name} ran a later orchestration task"
+        fail "${case_name} did not complete on localhost without changes"
     fi
 
     if [[ "${expected_rc}" -eq 0 ]]; then

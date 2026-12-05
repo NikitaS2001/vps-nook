@@ -139,6 +139,13 @@
       failed_when: false
       no_log: true
 
+    - name: "Compose | Caddy | Preserve redacted validation failure"
+      ansible.builtin.set_fact:
+        vps_orchestration_caddy_primary_task: "Compose | Caddy | Validate complete candidate tree"
+        vps_orchestration_caddy_primary_rc: "{{ vps_orchestration_caddy_validation.rc }}"
+      when: vps_orchestration_caddy_validation.rc != 0
+      no_log: true
+
     - name: "Compose | Caddy | Reject invalid candidate"
       ansible.builtin.fail:
         msg: "Caddy candidate validation failed; active configuration was not changed"
@@ -176,8 +183,10 @@
       changed_when: false
       failed_when: false
 
-    - name: "Compose | Caddy | Activate validated managed config"
-      when: vps_orchestration_caddy_activation_required | bool
+    - name: "Compose | Caddy | Secure prior bytes before activation"
+      when:
+        - vps_orchestration_caddy_activation_required | bool
+        - vps_orchestration_caddy_live.stat.exists
       block:
         - name: "Compose | Caddy | Create prior-file placeholder"
           ansible.builtin.tempfile:
@@ -185,7 +194,6 @@
             prefix: .Caddyfile.previous.
             state: file
           register: vps_orchestration_caddy_previous
-          when: vps_orchestration_caddy_live.stat.exists
 
         - name: "Compose | Caddy | Preserve prior managed file"
           ansible.builtin.copy:
@@ -193,8 +201,10 @@
             dest: "{{ vps_orchestration_caddy_previous.path }}"
             remote_src: true
             mode: '0600'
-          when: vps_orchestration_caddy_live.stat.exists
 
+    - name: "Compose | Caddy | Activate validated managed config"
+      when: vps_orchestration_caddy_activation_required | bool
+      block:
         # The live Caddyfile is a Docker *file* bind-mount. `mv` replaces the
         # inode, so a running Caddy keeps serving the old fd while
         # `.Caddyfile.active.sha256` tracks the new path. Truncate-and-write
@@ -251,6 +261,12 @@
             mode: '0600'
 
       rescue:
+        - name: "Compose | Rollback | Preserve redacted activation failure"
+          ansible.builtin.set_fact:
+            vps_orchestration_caddy_primary_task: "{{ ansible_failed_task.name }}"
+            vps_orchestration_caddy_primary_rc: "{{ ansible_failed_result.rc | default('unavailable') }}"
+          no_log: true
+
         - name: "Compose | Rollback | Restore prior managed file in place"
           ansible.builtin.command:
             argv:

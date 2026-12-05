@@ -2,6 +2,19 @@
 - name: "VPS Nook | Hardening"
   hosts: vps
   gather_facts: yes
+  pre_tasks:
+    - name: "VPS Nook | Preflight | Validate the VPN backend flag"
+      ansible.builtin.assert:
+        that: (wg_amnezia_enabled | default(false) | string | lower) in ['true', 'false']
+        fail_msg: "wg_amnezia_enabled must be true or false"
+      tags: [always]
+
+    - name: "AmneziaWG | Preflight | Refuse unsafe boot policy before hardening"
+      ansible.builtin.script:
+        cmd: "{{ (playbook_dir ~ '/roles/vps_orchestration/files/awg_module.py') | quote }} pre-hardening"
+      changed_when: false
+      when: wg_amnezia_enabled | default(false) | bool
+      tags: [always]
   become: yes
   roles:
     - role: vps_hardening
