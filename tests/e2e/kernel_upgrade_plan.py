@@ -48,8 +48,8 @@ def parse_release(distro: str, release: str) -> Kernel | None:
 
 
 def headers_package(distro: str, kernel: Kernel) -> str:
-    if distro == "debian":
-        return f"linux-headers-{kernel.release}"
+    if distro not in SUPPORTED:
+        raise ValueError(f"unsupported distro: {distro}")
     return f"linux-headers-{kernel.release}"
 
 
@@ -92,3 +92,20 @@ def hook_evidence_ok(*, booted: str, target: str, module_loaded: bool, receipt_p
     """A forward update is only accepted when the guest booted the target ABI,
     the pinned module is loaded, and the receipt reports installed/ready."""
     return booted == target and module_loaded and receipt_phase in {"installed", "loaded", "ready"}
+
+
+TRANSACTION_OK = "OK"
+TRANSACTION_INSTALL_FAILED = "INSTALL_FAILED"
+TRANSACTION_VERIFY_FAILED = "VERIFY_FAILED"
+TRANSACTION_DKMS_MISSING = "DKMS_MISSING"
+
+
+def classify_transaction(*, install_rc: int, verify_rc: int, dkms_installed: bool) -> str:
+    """Classify the forward package transaction before any reboot is allowed."""
+    if install_rc != 0:
+        return TRANSACTION_INSTALL_FAILED
+    if verify_rc != 0:
+        return TRANSACTION_VERIFY_FAILED
+    if not dkms_installed:
+        return TRANSACTION_DKMS_MISSING
+    return TRANSACTION_OK

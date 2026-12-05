@@ -120,7 +120,7 @@ if [[ ${apt_status} -eq 0 ]]; then apt_ok=true; else
     printf '%s\n' "${apt_out}" | tail -5 >&2
 fi
 remote_stdin 'sudo -n bash -s' >"${TMP_DIR}/available.txt" 2>"${TMP_DIR}/available.err" <<'REMOTE' || true
-set -eu
+set -euo pipefail
 . /etc/os-release
 case "${ID}" in
   debian) pattern='^linux-image-6\.1\.0-[0-9]+-(cloud-)?amd64$'; hdr='^linux-headers-6\.1\.0-[0-9]+-(cloud-)?amd64$' ;;
@@ -165,8 +165,9 @@ decision="$(grep -m1 '^decision=' "${PREDICATES}" | cut -d= -f2)"
 case "${decision}" in
     TARGET) ;;
     NO_NEWER_ABI)
-        echo 'predicate.kernel_update=NOT_APPLICABLE_NO_NEWER_ABI' | tee -a "${PREDICATES}"
-        exit 0
+        echo 'predicate.kernel_update=FAIL:NO_NEWER_ABI' | tee -a "${PREDICATES}" >&2
+        echo '[FAIL] no strictly newer supported kernel is published; refusing to record an unproven pass' >&2
+        exit 1
         ;;
     *)
         echo "predicate.kernel_update=FAIL:${decision}" | tee -a "${PREDICATES}" >&2

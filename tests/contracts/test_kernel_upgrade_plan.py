@@ -5,6 +5,11 @@ from __future__ import annotations
 import pytest
 
 from tests.e2e.kernel_upgrade_plan import (
+    TRANSACTION_DKMS_MISSING,
+    TRANSACTION_INSTALL_FAILED,
+    TRANSACTION_OK,
+    TRANSACTION_VERIFY_FAILED,
+    classify_transaction,
     OUTCOME_APT_ERROR,
     OUTCOME_HEADERS_MISSING,
     OUTCOME_NO_NEWER,
@@ -131,3 +136,17 @@ def test_hook_evidence_requires_target_boot_and_installed_receipt(booted, loaded
         module_loaded=loaded,
         receipt_phase=phase,
     ) is expected
+
+
+@pytest.mark.parametrize(
+    ("install_rc", "verify_rc", "dkms", "expected"),
+    [
+        (0, 0, True, TRANSACTION_OK),
+        (100, 0, True, TRANSACTION_INSTALL_FAILED),
+        (0, 1, True, TRANSACTION_VERIFY_FAILED),
+        (0, 0, False, TRANSACTION_DKMS_MISSING),
+        (100, 1, False, TRANSACTION_INSTALL_FAILED),
+    ],
+)
+def test_transaction_failures_are_distinct_and_refuse_the_reboot(install_rc, verify_rc, dkms, expected):
+    assert classify_transaction(install_rc=install_rc, verify_rc=verify_rc, dkms_installed=dkms) is expected

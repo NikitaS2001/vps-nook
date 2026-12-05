@@ -144,8 +144,8 @@ def validate_registry(root: Path, contracts=CONTRACTS, vms=VMS):
     marks = {case.marks for case in vms}
     if not marks <= allowed_vm_marks:
         raise ValueError("unexpected VM scenario marks: " + repr(sorted(marks - allowed_vm_marks)))
-    if ("kernel_upgrade",) not in marks:
-        raise ValueError("required VM scenario is missing")
+    if not allowed_vm_marks <= marks:
+        raise ValueError("required VM scenario marks are missing: " + repr(sorted(allowed_vm_marks - marks)))
     for case in cases:
         if not (root / case.argv[1]).is_file():
             raise ValueError("registered script is missing: " + case.id)

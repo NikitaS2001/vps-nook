@@ -157,7 +157,7 @@ adapters = r'''
 set -euo pipefail
 TMP_DIR="$1"
 NOOK_VPN_BACKEND="$2" SETUP_FAILURE="$3"
-DO_CLIENT_TEST=true DO_REBOOT=true DO_IDEMPOTENCY=true DO_VAULTWARDEN=false
+DO_CLIENT_TEST=true DO_REBOOT=true DO_IDEMPOTENCY=true DO_VAULTWARDEN=false DO_KERNEL_UPGRADE=false
 QEMU_ADMIN_PORT=2222 WG_TRAFFIC_MODE=services
 phase=initial
 run_guest_client() {
