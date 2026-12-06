@@ -233,7 +233,7 @@ grep -Fq 'ipv4_address: 10.66.0.5' \
     printf 'qemu-source-contract: Vaultwarden must reserve a non-core VPN address\n' >&2
     exit 1
 }
-[[ "$(grep -c 'id_ed25519" existing' "${ROOT_DIR}/tests/e2e/qemu-install.sh")" -eq 4 ]] || {
+[[ "$(grep -c 'id_ed25519" existing' "${ROOT_DIR}/tests/e2e/qemu-install.sh")" -eq 5 ]] || {
     printf 'qemu-source-contract: retry paths are not explicitly existing-state reruns\n' >&2
     exit 1
 }

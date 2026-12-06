@@ -960,6 +960,21 @@ PY
         'sudo sha256sum /etc/ssh/sshd_config' | awk '{print $1}')"
     [[ "${sshd_after}" == "${sshd_before}" ]] || fail "administrator SSH identity changed across the kernel update"
     [[ "${DO_CLIENT_TEST}" != true ]] || run_guest_client check
+
+    # The first controller pass after a forward update may legitimately stamp the
+    # receipt from installed to ready. The no-change proof belongs to the second
+    # pass, so run the first one here and require a ready receipt afterwards.
+    echo "[E2E] Running the first controller pass after the kernel update..."
+    copy_repo_to_guest "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
+    run_repository_installer "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" existing || \
+        fail "first controller pass after the kernel update failed"
+    verify_deployment "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
+    receipt_phase_after="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));print(d['kernels']['${kernel_target}']['phase'])\"")"
+    [[ "${receipt_phase_after}" == "ready" ]] || \
+        fail "receipt did not reach ready after the first controller pass: ${receipt_phase_after}"
+    echo "predicate.kernel_receipt_after_first_pass=${receipt_phase_after}" | tee -a "${predicates}"
+
     echo "predicate.kernel_after=${booted}" | tee -a "${predicates}"
     echo "predicate.kernel_module_version=${module_version}" | tee -a "${predicates}"
     echo "predicate.kernel_module_srcversion=${module_srcversion}" | tee -a "${predicates}"
