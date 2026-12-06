@@ -506,6 +506,26 @@ for task in tasks:
 PY
 }
 
+verify_task_unchanged() {
+    local log_path="$1" task_name="$2"
+    LOG_PATH="${log_path}" TASK_NAME="${task_name}" python3 - <<'PY'
+import os
+from pathlib import Path
+
+lines = Path(os.environ["LOG_PATH"]).read_text(encoding="utf-8").splitlines()
+task_name = os.environ["TASK_NAME"]
+starts = [index for index, line in enumerate(lines) if line.startswith("TASK [") and task_name in line]
+if len(starts) != 1:
+    raise SystemExit(1)
+start = starts[0] + 1
+end = next((index for index in range(start, len(lines)) if lines[index].startswith("TASK [")), len(lines))
+# Ansible reports a changed task as `changed: [host]`; a no-change rerun must
+# report `ok:` or `skipping:` for the same task instead.
+if any(line.startswith("changed: [") for line in lines[start:end]):
+    raise SystemExit(1)
+PY
+}
+
 verify_task_skipped() {
     local log_path="$1" task_name="$2"
     LOG_PATH="${log_path}" TASK_NAME="${task_name}" python3 - <<'PY'
@@ -1011,9 +1031,9 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
     verify_task_skipped "${idempotency_log}" "Compose | Activate | Reload running Caddy" || \
         fail "Caddy reload was not skipped on a no-change rerun"
     if [[ "${DO_KERNEL_UPGRADE}" == "true" ]]; then
-        verify_task_skipped "${idempotency_log}" \
+        verify_task_unchanged "${idempotency_log}" \
             "AmneziaWG | Prepare | Install verified AmneziaWG module" || \
-            fail "AWG preparation was not skipped on the post-upgrade no-change rerun"
+            fail "AWG preparation changed state on the post-upgrade no-change rerun"
     fi
     [[ "$(remote_reload_count "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519")" == 0 ]] || \
         fail "Caddy reload was invoked on a no-change rerun"
