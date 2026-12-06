@@ -156,6 +156,10 @@ def validate_registry(root: Path, contracts=CONTRACTS, vms=VMS):
             raise ValueError("kernel upgrade case must use only the kernel_upgrade mark: " + case.id)
         if "--probe-only" in case.argv:
             raise ValueError("registered kernel upgrade case must run the full scenario: " + case.id)
+        if case.id.startswith("awg-kernel-refusal-") and "--refusal" not in case.argv:
+            raise ValueError("refusal case must pass --refusal: " + case.id)
+        if case.id.startswith("awg-kernel-upgrade-") and "--refusal" in case.argv:
+            raise ValueError("upgrade case must not pass --refusal: " + case.id)
         if not any(name == "NOOK_VPN_BACKEND" and value == "awg" for name, value in case.env):
             raise ValueError("kernel upgrade case must select the awg backend: " + case.id)
     for case in cases:

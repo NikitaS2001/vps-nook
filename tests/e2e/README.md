@@ -365,10 +365,13 @@ installer, client and controller helpers.
   `amd64`/`cloud-amd64`, Ubuntu 24.04 GA `6.8.0-<abi>` with `generic`. HWE,
   another flavour, unsigned kernels and a package revision without a new ABI are
   out of scope.
-- `--refusal` runs the two real refusal fixtures on an installed guest: a target
-  kernel without matching headers, and a target kernel whose DKMS build fails.
-  Each must fail the package transaction, keep the old boot identity, avoid a
-  false `ready` receipt and leave the stack healthy.
+- `--refusal` runs two real refusal fixtures on an installed guest, in this
+  order: first a target kernel whose DKMS build fails (the compiler binaries are
+  moved aside), then a target kernel without matching headers. Each fixture
+  requires the intended failure signature in the retained transaction log, an
+  unchanged boot identity and running kernel, no `installed`/`loaded`/`ready`
+  receipt for the target ABI, a healthy stack after the cleanup, and a
+  consistent dpkg database.
 - `--probe-only` records `installed_kernel`, `available_count`, `headers_count`
   and a decision: `TARGET`, `NO_NEWER_ABI`, `HEADERS_MISSING`, `APT_ERROR` or
   `UNSUPPORTED_INSTALLED`. An APT failure and a proven absence of a newer

@@ -525,6 +525,8 @@ end = next((index for index in range(start, len(lines)) if lines[index].startswi
 # report `ok:` or `skipping:` for the same task instead.
 if any(line.startswith("changed: [") for line in lines[start:end]):
     raise SystemExit(1)
+if not any(line.startswith(("ok:", "skipping:")) for line in lines[start:end]):
+    raise SystemExit(1)
 PY
 }
 
@@ -1207,8 +1209,13 @@ if [[ "${DO_KERNEL_REFUSAL}" == "true" ]]; then
     echo "refusal.kernel_before=${kernel_before}" | tee -a "${predicates}"
 
     repair_dpkg() {
+        local audit
         run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-            'sudo dpkg --configure -a >/dev/null 2>&1; sudo apt-get -f install -y >/dev/null 2>&1; true'
+            'sudo dpkg --configure -a >/dev/null 2>&1 || true; sudo apt-get -f install -y >/dev/null 2>&1 || true'
+        audit="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+            'sudo dpkg --audit' 2>/dev/null || true)"
+        [[ -z "${audit//[[:space:]]/}" ]] || \
+            fail "dpkg remained inconsistent after the refusal cleanup: ${audit}"
     }
 
     if ! run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
@@ -1283,7 +1290,15 @@ PY
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         'for tool in gcc cc; do sudo test ! -e "/usr/bin/${tool}.nook-disabled" || sudo mv "/usr/bin/${tool}.nook-disabled" "/usr/bin/${tool}"; done' || true
     [[ ${dkms_rc} -ne 0 ]] || fail "a failed DKMS build was accepted"
+    grep -q "Bad return status for module build" "${artifacts}/failed-dkms.log" || \
+        fail "the DKMS refusal transaction did not fail for the module build"
     assert_no_reboot
+    refusal_receipt="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels'].get('${refusal_target}');print(r['phase'] if r else 'absent')\"")"
+    case "${refusal_receipt}" in
+        absent|built) ;;
+        *) fail "refused DKMS target left a false ready receipt: ${refusal_receipt}" ;;
+    esac
     echo 'refusal.failed_dkms=PASS' | tee -a "${predicates}"
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "sudo dpkg --remove --force-remove-reinstreq --force-depends \
@@ -1298,7 +1313,17 @@ PY
         "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
          'linux-image-${refusal_target}'" >"${artifacts}/missing-headers.log" 2>&1 || missing_rc=$?
     [[ ${missing_rc} -ne 0 ]] || fail "a target kernel without matching headers was accepted"
+    grep -q "zz-vps-nook-awg" "${artifacts}/missing-headers.log" || \
+        fail "the headers refusal transaction did not reach the AWG verification hook"
+    grep -q "AWG refused" "${artifacts}/missing-headers.log" || \
+        fail "the headers refusal was not attributed to the AWG hook"
     assert_no_reboot
+    refusal_receipt="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels'].get('${refusal_target}');print(r['phase'] if r else 'absent')\"")"
+    case "${refusal_receipt}" in
+        absent|built) ;;
+        *) fail "refused headers target left a false ready receipt: ${refusal_receipt}" ;;
+    esac
     echo 'refusal.missing_headers=PASS' | tee -a "${predicates}"
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "sudo dpkg --remove --force-remove-reinstreq --force-depends 'linux-image-${refusal_target}'" \

@@ -121,7 +121,8 @@ def test_bootstrap_help(source_root, tmp_path):
 @pytest.mark.parametrize("mutation", ["missing", "duplicate", "renamed", "vm", "extension-missing",
                                      "extension-in-core", "extension-core-marker", "extension-disabled",
                                      "kernel-upgrade-missing", "kernel-upgrade-wrong-marks", "lifecycle-wrong-marks",
-                                     "kernel-upgrade-probe-only"])
+                                     "kernel-upgrade-probe-only", "refusal-missing-flag",
+                                     "refusal-on-upgrade"])
 def test_registry_rejects_loss(source_root, mutation):
     from dataclasses import replace
     contracts, vms = CONTRACTS, VMS
@@ -146,6 +147,12 @@ def test_registry_rejects_loss(source_root, mutation):
     elif mutation == "kernel-upgrade-wrong-marks":
         vms = tuple(replace(case, marks=("qemu",)) if case.id.startswith("awg-kernel-upgrade-") else case
                     for case in vms)
+    elif mutation == "refusal-missing-flag":
+        vms = tuple(replace(case, argv=tuple(arg for arg in case.argv if arg != "--refusal"))
+                    if case.id == "awg-kernel-refusal-debian" else case for case in vms)
+    elif mutation == "refusal-on-upgrade":
+        vms = tuple(replace(case, argv=(*case.argv, "--refusal"))
+                    if case.id == "awg-kernel-upgrade-ubuntu" else case for case in vms)
     elif mutation == "kernel-upgrade-probe-only":
         vms = tuple(replace(case, argv=(*case.argv, "--probe-only"))
                     if case.id == "awg-kernel-upgrade-ubuntu" else case for case in vms)
