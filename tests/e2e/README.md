@@ -21,6 +21,7 @@ After bootstrapping, activate `.venv` and select one suite:
 | `pytest -m extension` | Vaultwarden recipe, Caddy activation, trusted HTTPS, rerun and reboot |
 | `pytest -m remote` | Real SSH rollback/cutover, UFW failure and reboot |
 | `pytest -m lifecycle` | Baseline/current/rerun/encrypted restore |
+| `pytest -m kernel_upgrade` | Forward signed kernel update, DKMS hook, loaded module and fresh handshake |
 
 Each command runs one platform. Ubuntu 24.04 is the default.
 Use image and user overrides for Debian. Missing KVM/tools fail.
@@ -352,3 +353,34 @@ Before counting a changed image as a supported acceptance case, validate each it
 - Image trust.
 - Exact kernel.
 - Actual RAM.
+
+## Forward kernel update gate
+
+`tests/e2e/awg-kernel-upgrade.sh` proves the distro kernel-update path for the
+pinned AmneziaWG module. It reuses the shared QEMU owner and the existing
+installer, client and controller helpers.
+
+- The supported boundary is owned by
+  `roles/vps_orchestration/files/awg_module.py`: Debian 12 `6.1.0-<abi>` with
+  `amd64`/`cloud-amd64`, Ubuntu 24.04 GA `6.8.0-<abi>` with `generic`. HWE,
+  another flavour, unsigned kernels and a package revision without a new ABI are
+  out of scope.
+- `--refusal=dkms` and `--refusal=headers` each run one real refusal fixture on
+  an installed guest, so the two conditions cannot leak state into each other.
+  The DKMS fixture disables the compiler so the real build fails during the
+  package transaction; the headers fixture installs the target image without its
+  matching headers. Each requires the intended failure signature in the retained
+  transaction log, an unchanged boot identity and running kernel, no
+  `installed`/`loaded`/`ready` receipt for the target ABI, and a healthy stack.
+- `--probe-only` records `installed_kernel`, `available_count`, `headers_count`
+  and a decision: `TARGET`, `NO_NEWER_ABI`, `HEADERS_MISSING`, `APT_ERROR` or
+  `UNSUPPORTED_INSTALLED`. An APT failure and a proven absence of a newer
+  supported kernel are different outcomes and must not be conflated.
+- The full scenario requires the target kernel and matching headers from the
+  signed distro archive, proves the package transaction and hook evidence before
+  reboot, then verifies the new boot ID, exact `uname`, the loaded pinned module
+  and a fresh matching-client handshake before any role run, followed by a
+  controller pass and a no-change rerun with preserved identities.
+- `tests/e2e/kernel_upgrade_plan.py` holds the pure decision and evidence
+  functions; `tests/contracts/test_kernel_upgrade_plan.py` covers the failure
+  classes without a guest.

@@ -9,6 +9,11 @@ ADGUARD_INTERNAL_DOMAIN="${ADGUARD_INTERNAL_DOMAIN:-adguard.internal}"
 
 fail() {
     echo "[FAIL] $*" >&2
+    # Keep a sanitized failure signature for hosted runs whose private log is
+    # removed; the artifact directory is optional and never created here.
+    if [[ -n ${E2E_ARTIFACT_DIR:-} && -d ${E2E_ARTIFACT_DIR} ]]; then
+        printf '[FAIL] %s\n' "$*" >>"${E2E_ARTIFACT_DIR}/failure.log" 2>/dev/null || true
+    fi
     exit 1
 }
 

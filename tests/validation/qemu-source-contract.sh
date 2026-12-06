@@ -157,7 +157,7 @@ adapters = r'''
 set -euo pipefail
 TMP_DIR="$1"
 NOOK_VPN_BACKEND="$2" SETUP_FAILURE="$3"
-DO_CLIENT_TEST=true DO_REBOOT=true DO_IDEMPOTENCY=true DO_VAULTWARDEN=false
+DO_CLIENT_TEST=true DO_REBOOT=true DO_IDEMPOTENCY=true DO_VAULTWARDEN=false DO_KERNEL_UPGRADE=false
 QEMU_ADMIN_PORT=2222 WG_TRAFFIC_MODE=services
 phase=initial
 run_guest_client() {
@@ -233,7 +233,7 @@ grep -Fq 'ipv4_address: 10.66.0.5' \
     printf 'qemu-source-contract: Vaultwarden must reserve a non-core VPN address\n' >&2
     exit 1
 }
-[[ "$(grep -c 'id_ed25519" existing' "${ROOT_DIR}/tests/e2e/qemu-install.sh")" -eq 4 ]] || {
+[[ "$(grep -c 'id_ed25519" existing' "${ROOT_DIR}/tests/e2e/qemu-install.sh")" -eq 5 ]] || {
     printf 'qemu-source-contract: retry paths are not explicitly existing-state reruns\n' >&2
     exit 1
 }

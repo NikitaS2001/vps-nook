@@ -159,7 +159,9 @@ def command(request, log_dir):
             if counter == 1:
                 heartbeat(f"{identifier}: starting")
             environment = {"TMPDIR": str(temporary), "E2E_PROCESS_REGISTRY": str(registry),
-                           "QEMU_STATE_DIR": "", "E2E_KEEP_STATE_ON_FAILURE": "0", "E2E_ARTIFACT_DIR": str(temporary / "evidence")}
+                           "QEMU_STATE_DIR": "", "E2E_KEEP_STATE_ON_FAILURE": "0",
+                           "E2E_ARTIFACT_DIR": os.environ.get("E2E_ARTIFACT_DIR") or str(temporary / "evidence"),
+                           "QEMU_IMAGE_CACHE_DIR": os.environ.get("QEMU_IMAGE_CACHE_DIR", "")}
             environment.update(env or {})
             result = run(argv, cwd=cwd, timeout=timeout, env=environment, expected=expected,
                        log=log_dir / f"{identifier}-{counter}.log", case_id=identifier,
