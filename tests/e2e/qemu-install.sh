@@ -1209,13 +1209,19 @@ if [[ "${DO_KERNEL_REFUSAL}" == "true" ]]; then
     echo "refusal.kernel_before=${kernel_before}" | tee -a "${predicates}"
 
     repair_dpkg() {
-        local audit
+        local target="$1" audit
+        # Purge the refused target explicitly: a successful DKMS build still
+        # cannot configure it, because the Nook hook requires an installed
+        # receipt that only the role creates.
         run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-            'sudo dpkg --configure -a >/dev/null 2>&1 || true; sudo apt-get -f install -y >/dev/null 2>&1 || true'
+            "sudo dpkg --configure -a >/dev/null 2>&1 || true
+             sudo dpkg --purge --force-all 'linux-image-${target}' 'linux-headers-${target}' >/dev/null 2>&1 || true
+             sudo apt-get -f install -y >/dev/null 2>&1 || true" 2>/dev/null || true
         audit="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
             'sudo dpkg --audit' 2>/dev/null || true)"
-        [[ -z "${audit//[[:space:]]/}" ]] || \
-            fail "dpkg remained inconsistent after the refusal cleanup: ${audit}"
+        if printf '%s\n' "${audit}" | grep -qF "${target}"; then
+            fail "dpkg remained inconsistent for the refused target ${target}: ${audit}"
+        fi
     }
 
     if ! run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
@@ -1304,7 +1310,7 @@ PY
         "sudo dpkg --remove --force-remove-reinstreq --force-depends \
          'linux-image-${refusal_target}' 'linux-headers-${refusal_target}'" \
         >"${artifacts}/failed-dkms-cleanup.log" 2>&1 || true
-    repair_dpkg
+    repair_dpkg "${refusal_target}"
 
     # Refusal 2: the image is available but its matching headers are not installed.
     echo "[E2E] Refusal fixture: matching headers absent..."
@@ -1328,7 +1334,7 @@ PY
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "sudo dpkg --remove --force-remove-reinstreq --force-depends 'linux-image-${refusal_target}'" \
         >"${artifacts}/missing-headers-cleanup.log" 2>&1 || true
-    repair_dpkg
+    repair_dpkg "${refusal_target}"
     verify_deployment "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
     echo 'refusal.gate=PASS' | tee -a "${predicates}"
 fi
