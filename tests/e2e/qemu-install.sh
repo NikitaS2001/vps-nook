@@ -1046,9 +1046,18 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
     verify_task_skipped "${idempotency_log}" "Compose | Activate | Reload running Caddy" || \
         fail "Caddy reload was not skipped on a no-change rerun"
     if [[ "${DO_KERNEL_UPGRADE}" == "true" ]]; then
-        verify_task_unchanged "${idempotency_log}" \
-            "AmneziaWG | Prepare | Install verified AmneziaWG module" || \
-            fail "AWG preparation changed state on the post-upgrade no-change rerun"
+        # The prepare task re-verifies on every run, so compare the managed
+        # identity instead of the task's changed flag.
+        receipt_after_rerun="$(run_remote "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" \
+            "${TMP_DIR}/id_ed25519" \
+            "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels']['${kernel_target}'];print(r['phase'], r.get('srcversion',''))\"")"
+        [[ "${receipt_after_rerun}" == "${receipt_record}" ]] || \
+            fail "AWG receipt identity changed on the no-change rerun"
+        module_srcversion_after="$(run_remote "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" \
+            "${TMP_DIR}/id_ed25519" 'cat /sys/module/amneziawg/srcversion')"
+        [[ "${module_srcversion_after}" == "${module_srcversion}" ]] || \
+            fail "loaded AWG identity changed on the no-change rerun"
+        echo "predicate.kernel_receipt_after_rerun=${receipt_after_rerun}" | tee -a "${predicates}"
     fi
     [[ "$(remote_reload_count "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519")" == 0 ]] || \
         fail "Caddy reload was invoked on a no-change rerun"
