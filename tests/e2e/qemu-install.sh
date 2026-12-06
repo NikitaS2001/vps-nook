@@ -1282,17 +1282,16 @@ PY
         'sudo dpkg --configure -a >/dev/null 2>&1 || true'
 
     echo "[E2E] Refusal fixture: DKMS build fails..."
-    # Force the pinned module's own build to fail. The kernel postinst calls the
-    # absolute /usr/sbin/dkms, so a PATH shim would not prove anything.
-    run_remote_stdin "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo bash -s' <<'REMOTE'
-set -eu
-found=0
-while IFS= read -r -d '' config; do
-    sed -i -E 's/^MAKE\[0\]=.*/MAKE[0]="false"/' "${config}"
-    found=1
-done < <(find /var/lib/dkms/amneziawg -name dkms.conf -print0)
-[ "${found}" = 1 ]
-REMOTE
+    # The kernel postinst invokes the absolute /usr/sbin/dkms, so a PATH shim
+    # proves nothing. Remove the compiler instead: DKMS then fails the real
+    # build during the package transaction.
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y gcc >/dev/null 2>&1' || \
+        fail "could not remove the compiler for the DKMS refusal fixture"
+    if run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'command -v gcc >/dev/null 2>&1'; then
+        fail "compiler is still present; the DKMS refusal fixture would prove nothing"
+    fi
     dkms_rc=0
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
