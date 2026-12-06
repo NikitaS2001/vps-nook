@@ -127,7 +127,7 @@ jobs:
       - name: Run forward kernel update gate
         run: >
           .venv/bin/pytest -m kernel_upgrade
-          -k "awg-kernel-upgrade-${{ matrix.os }}"
+          -k "awg-kernel- and ${{ matrix.os }}"
           --junitxml=reports/kernel-upgrade-${{ matrix.os }}.xml
         env:
           QEMU_IMAGE: ${{ matrix.image }}

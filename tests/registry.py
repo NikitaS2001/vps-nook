@@ -70,10 +70,12 @@ VMS += tuple(
 )
 
 VMS += tuple(
-    Case(f"awg-kernel-upgrade-{os_id}", ("kernel_upgrade",), ("bash", "tests/e2e/awg-kernel-upgrade.sh"), 5400,
+    Case(f"awg-kernel-{mode}-{os_id}", ("kernel_upgrade",),
+         ("bash", "tests/e2e/awg-kernel-upgrade.sh", *extra), 5400,
          (("QEMU_IMAGE", image), ("QEMU_IMAGE_SHA256", checksum), ("QEMU_USER", user),
           ("QEMU_RAM_MIB", ram), ("NOOK_VPN_BACKEND", "awg")))
     for os_id, (image, checksum, user, ram) in FRESH_IMAGES.items()
+    for mode, extra in (("upgrade", ()), ("refusal", ("--refusal",)))
 )
 
 # Historical boundaries are independent of registration so deleting a script
@@ -122,7 +124,8 @@ def validate_registry(root: Path, contracts=CONTRACTS, vms=VMS):
     cases = (*contracts, *vms)
     required_vms = {'qemu-services', 'extension-vaultwarden', 'remote-ssh', 'lifecycle-upgrade-restore',
                     'controller-debian-awg', 'controller-ubuntu-awg',
-                    'awg-kernel-upgrade-debian', 'awg-kernel-upgrade-ubuntu'} | {
+                    'awg-kernel-upgrade-debian', 'awg-kernel-upgrade-ubuntu',
+                    'awg-kernel-refusal-debian', 'awg-kernel-refusal-ubuntu'} | {
         f'fresh-{os_id}-{backend}-{policy}'
         for os_id in ('debian', 'ubuntu') for backend in ('wg', 'awg') for policy in ('services', 'full')
     }
@@ -147,7 +150,7 @@ def validate_registry(root: Path, contracts=CONTRACTS, vms=VMS):
     if not allowed_vm_marks <= marks:
         raise ValueError("required VM scenario marks are missing: " + repr(sorted(allowed_vm_marks - marks)))
     for case in vms:
-        if not case.id.startswith("awg-kernel-upgrade-"):
+        if not case.id.startswith("awg-kernel-"):
             continue
         if case.marks != ("kernel_upgrade",):
             raise ValueError("kernel upgrade case must use only the kernel_upgrade mark: " + case.id)

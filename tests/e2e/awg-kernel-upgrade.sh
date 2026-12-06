@@ -29,9 +29,11 @@ E2E_DIR="${ROOT_DIR}/tests/e2e"
 source "${E2E_DIR}/common.sh"
 
 PROBE_ONLY=false
+REFUSAL=false
 case "${1:-}" in
     '') ;;
     --probe-only) PROBE_ONLY=true ;;
+    --refusal) REFUSAL=true ;;
     -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo 'Unknown argument' >&2; exit 2 ;;
 esac
@@ -48,6 +50,14 @@ QEMU_RAM_MIB="${QEMU_RAM_MIB:-2048}"
 QEMU_SSH_PORT="${QEMU_SSH_PORT:-2282}"
 QEMU_ADMIN_PORT="${QEMU_ADMIN_PORT:-2281}"
 QEMU_WG_PORT="${QEMU_WG_PORT:-51882}"
+
+if [[ ${REFUSAL} == true ]]; then
+    echo "[E2E] Delegating the forward-update refusal fixtures to the installer harness..."
+    exec env \
+        QEMU_SSH_PORT="${QEMU_SSH_PORT}" QEMU_ADMIN_PORT="${QEMU_ADMIN_PORT}" QEMU_WG_PORT="${QEMU_WG_PORT}" \
+        NOOK_VPN_BACKEND=awg \
+        bash "${E2E_DIR}/qemu-install.sh" --kernel-refusal-test
+fi
 
 if [[ ${PROBE_ONLY} == false ]]; then
     # The forward-update scenario is owned by the installer harness: it already

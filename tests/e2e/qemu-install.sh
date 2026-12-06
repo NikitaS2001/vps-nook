@@ -6,7 +6,7 @@
 #   tests/e2e/qemu-install.sh [--reboot-test] [--client-test]
 #       [--idempotency-test] [--bootstrap-timeout-test]
 #       [--stopped-container-test] [--invalid-caddy-test] [--vaultwarden-test]
-#       [--kernel-upgrade-test]
+#       [--kernel-upgrade-test] [--kernel-refusal-test]
 #
 # Env:
 #   QEMU_IMAGE       cloud image URL or local .img/.qcow2 path
@@ -151,6 +151,7 @@ DO_STOPPED_CONTAINER=false
 DO_INVALID_CADDY=false
 DO_VAULTWARDEN=false
 DO_KERNEL_UPGRADE=false
+DO_KERNEL_REFUSAL=false
 for arg in "$@"; do
     case "${arg}" in
         --reboot-test) DO_REBOOT=true ;;
@@ -161,6 +162,7 @@ for arg in "$@"; do
         --invalid-caddy-test) DO_INVALID_CADDY=true; DO_IDEMPOTENCY=true ;;
         --vaultwarden-test) DO_VAULTWARDEN=true; DO_CLIENT_TEST=true ;;
         --kernel-upgrade-test) DO_KERNEL_UPGRADE=true; DO_CLIENT_TEST=true; DO_IDEMPOTENCY=true ;;
+        --kernel-refusal-test) DO_KERNEL_REFUSAL=true ;;
         *) fail "Unknown argument: ${arg}" ;;
     esac
 done
@@ -1191,6 +1193,114 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
     unset E2E_DOCKER_PATH
     echo "[E2E] Invalid candidate preserved live state; valid recovery reloaded without recreation"
 fi
+
+if [[ "${DO_KERNEL_REFUSAL}" == "true" ]]; then
+    echo "[E2E] Qualifying forward kernel-update refusals..."
+    admin="sysadmin@127.0.0.1"
+    artifacts="${E2E_ARTIFACT_DIR:-${ROOT_DIR}/tests/e2e/artifacts/kernel-refusal-${QEMU_USER}}"
+    install -d -m 0700 "${artifacts}"
+    predicates="${artifacts}/refusal.log"
+    : >"${predicates}"
+    kernel_before="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'uname -r')"
+    boot_before="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'cat /proc/sys/kernel/random/boot_id')"
+    echo "refusal.kernel_before=${kernel_before}" | tee -a "${predicates}"
+
+    if ! run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'sudo apt-get update -qq' >"${artifacts}/apt-update.log" 2>&1; then
+        fail "refusal fixtures could not refresh the signed distro archive index"
+    fi
+    run_remote_stdin "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo bash -s' \
+        >"${artifacts}/available.txt" <<'REMOTE'
+set -euo pipefail
+. /etc/os-release
+case "${ID}" in
+  debian) image_pattern='^linux-image-6\.1\.0-[0-9]+-(cloud-)?amd64$'; header_pattern='^linux-headers-6\.1\.0-[0-9]+-(cloud-)?amd64$' ;;
+  ubuntu) image_pattern='^linux-image-6\.8\.0-[0-9]+-generic$'; header_pattern='^linux-headers-6\.8\.0-[0-9]+-generic$' ;;
+  *) exit 3 ;;
+esac
+echo '[available]'
+apt-cache search --names-only "${image_pattern}" | awk '{print $1}' | sed 's/^linux-image-//' | sort -u
+echo '[headers]'
+apt-cache search --names-only "${header_pattern}" | awk '{print $1}' | sort -u
+REMOTE
+    decision="$(python3 - "${ROOT_DIR}" "${QEMU_USER}" "${kernel_before}" "${artifacts}/available.txt" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location(
+    "kernel_upgrade_plan", Path(sys.argv[1], "tests/e2e/kernel_upgrade_plan.py"))
+plan = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = plan
+spec.loader.exec_module(plan)
+available, headers, section = [], [], None
+for line in Path(sys.argv[4]).read_text().splitlines():
+    line = line.strip()
+    if line == "[available]":
+        section = available
+    elif line == "[headers]":
+        section = headers
+    elif line and section is not None:
+        section.append(line)
+result = plan.decide(distro=sys.argv[2], installed=sys.argv[3], available=available,
+                     headers=headers, apt_ok=True)
+print(f"outcome={result['outcome']}")
+print(f"target={result.get('target') or ''}")
+PY
+)"
+    refusal_outcome="$(printf '%s\n' "${decision}" | sed -n 's/^outcome=//p')"
+    refusal_target="$(printf '%s\n' "${decision}" | sed -n 's/^target=//p')"
+    [[ "${refusal_outcome}" == "TARGET" ]] || \
+        fail "refusal fixtures need an available target kernel, got ${refusal_outcome}"
+    echo "refusal.target=${refusal_target}" | tee -a "${predicates}"
+
+    assert_no_reboot() {
+        local booted boot id
+        booted="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'uname -r')"
+        id="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+            'cat /proc/sys/kernel/random/boot_id')"
+        [[ "${booted}" == "${kernel_before}" ]] || fail "refusal rebooted onto ${booted}"
+        [[ "${id}" == "${boot_before}" ]] || fail "refusal changed the boot identity"
+        verify_deployment "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
+    }
+
+    echo "[E2E] Refusal fixture: matching headers absent..."
+    missing_rc=0
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+         'linux-image-${refusal_target}'" >"${artifacts}/missing-headers.log" 2>&1 || missing_rc=$?
+    [[ ${missing_rc} -ne 0 ]] || fail "a target kernel without matching headers was accepted"
+    assert_no_reboot
+    echo 'refusal.missing_headers=PASS' | tee -a "${predicates}"
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo dpkg --remove --force-remove-reinstreq 'linux-image-${refusal_target}'" \
+        >"${artifacts}/missing-headers-cleanup.log" 2>&1 || \
+        fail "could not clear the refused kernel image"
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'sudo dpkg --configure -a >/dev/null 2>&1 || true'
+
+    echo "[E2E] Refusal fixture: DKMS build fails..."
+    run_remote_stdin "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo bash -s' <<'REMOTE'
+set -eu
+printf '#!/bin/sh\nexit 1\n' >/usr/local/sbin/dkms
+chmod 0755 /usr/local/sbin/dkms
+REMOTE
+    dkms_rc=0
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+         'linux-image-${refusal_target}' 'linux-headers-${refusal_target}'" \
+        >"${artifacts}/failed-dkms.log" 2>&1 || dkms_rc=$?
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'sudo rm -f /usr/local/sbin/dkms' || true
+    [[ ${dkms_rc} -ne 0 ]] || fail "a failed DKMS build was accepted"
+    assert_no_reboot
+    echo 'refusal.failed_dkms=PASS' | tee -a "${predicates}"
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo dpkg --remove --force-remove-reinstreq 'linux-image-${refusal_target}' \
+         'linux-headers-${refusal_target}'" >"${artifacts}/failed-dkms-cleanup.log" 2>&1 || true
+    verify_deployment "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
+    echo 'refusal.gate=PASS' | tee -a "${predicates}"
+fi
+
 
 if [[ "${QEMU_HOLD_FOR_EXTERNAL_CLIENT:-0}" == 1 ]]; then
     : "${QEMU_READY_FILE:?QEMU_READY_FILE is required for external-client hold mode}"
