@@ -1203,7 +1203,7 @@ if [[ -n "${DO_KERNEL_REFUSAL}" ]]; then
     esac
     echo "[E2E] Qualifying the forward kernel-update refusal: ${DO_KERNEL_REFUSAL}..."
     admin="sysadmin@127.0.0.1"
-    artifacts="${E2E_ARTIFACT_DIR:-${ROOT_DIR}/tests/e2e/artifacts/kernel-refusal-${DO_KERNEL_REFUSAL}-${QEMU_USER}}"
+    artifacts="${E2E_ARTIFACT_DIR:-${ROOT_DIR}/tests/e2e/artifacts}/kernel-refusal-${DO_KERNEL_REFUSAL}-${QEMU_USER}"
     install -d -m 0700 "${artifacts}"
     predicates="${artifacts}/refusal.log"
     : >"${predicates}"
