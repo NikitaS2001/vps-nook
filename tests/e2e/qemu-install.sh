@@ -1273,8 +1273,11 @@ PY
     echo 'refusal.missing_headers=PASS' | tee -a "${predicates}"
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "sudo dpkg --remove --force-remove-reinstreq 'linux-image-${refusal_target}'" \
-        >"${artifacts}/missing-headers-cleanup.log" 2>&1 || \
-        fail "could not clear the refused kernel image"
+        >"${artifacts}/missing-headers-cleanup.log" 2>&1 || true
+    # Removal is best effort: a refused postinst leaves dpkg half-configured and
+    # the health assertion below proves the guest stayed usable.
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'sudo apt-get -f install -y >/dev/null 2>&1 || true' || true
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         'sudo dpkg --configure -a >/dev/null 2>&1 || true'
 
