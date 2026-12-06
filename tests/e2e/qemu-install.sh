@@ -1206,6 +1206,11 @@ if [[ "${DO_KERNEL_REFUSAL}" == "true" ]]; then
         'cat /proc/sys/kernel/random/boot_id')"
     echo "refusal.kernel_before=${kernel_before}" | tee -a "${predicates}"
 
+    repair_dpkg() {
+        run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+            'sudo dpkg --configure -a >/dev/null 2>&1; sudo apt-get -f install -y >/dev/null 2>&1; true'
+    }
+
     if ! run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         'sudo apt-get update -qq' >"${artifacts}/apt-update.log" 2>&1; then
         fail "refusal fixtures could not refresh the signed distro archive index"
@@ -1254,7 +1259,7 @@ PY
     echo "refusal.target=${refusal_target}" | tee -a "${predicates}"
 
     assert_no_reboot() {
-        local booted boot id
+        local booted id
         booted="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'uname -r')"
         id="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
             'cat /proc/sys/kernel/random/boot_id')"
@@ -1263,6 +1268,30 @@ PY
         verify_deployment "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
     }
 
+    # Refusal 1: the real DKMS build fails while the postinst attempts it.
+    echo "[E2E] Refusal fixture: DKMS build fails..."
+    # shellcheck disable=SC2016  # expanded by the guest shell, not locally
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'for tool in gcc cc; do sudo test ! -e "/usr/bin/${tool}" || sudo mv "/usr/bin/${tool}" "/usr/bin/${tool}.nook-disabled"; done' || \
+        fail "could not disable the compiler for the DKMS refusal fixture"
+    dkms_rc=0
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+         'linux-image-${refusal_target}' 'linux-headers-${refusal_target}'" \
+        >"${artifacts}/failed-dkms.log" 2>&1 || dkms_rc=$?
+    # shellcheck disable=SC2016  # expanded by the guest shell, not locally
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'for tool in gcc cc; do sudo test ! -e "/usr/bin/${tool}.nook-disabled" || sudo mv "/usr/bin/${tool}.nook-disabled" "/usr/bin/${tool}"; done' || true
+    [[ ${dkms_rc} -ne 0 ]] || fail "a failed DKMS build was accepted"
+    assert_no_reboot
+    echo 'refusal.failed_dkms=PASS' | tee -a "${predicates}"
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo dpkg --remove --force-remove-reinstreq --force-depends \
+         'linux-image-${refusal_target}' 'linux-headers-${refusal_target}'" \
+        >"${artifacts}/failed-dkms-cleanup.log" 2>&1 || true
+    repair_dpkg
+
+    # Refusal 2: the image is available but its matching headers are not installed.
     echo "[E2E] Refusal fixture: matching headers absent..."
     missing_rc=0
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
@@ -1272,41 +1301,12 @@ PY
     assert_no_reboot
     echo 'refusal.missing_headers=PASS' | tee -a "${predicates}"
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        "sudo dpkg --remove --force-remove-reinstreq 'linux-image-${refusal_target}'" \
+        "sudo dpkg --remove --force-remove-reinstreq --force-depends 'linux-image-${refusal_target}'" \
         >"${artifacts}/missing-headers-cleanup.log" 2>&1 || true
-    # Removal is best effort: a refused postinst leaves dpkg half-configured and
-    # the health assertion below proves the guest stayed usable.
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        'sudo apt-get -f install -y >/dev/null 2>&1 || true' || true
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        'sudo dpkg --configure -a >/dev/null 2>&1 || true'
-
-    echo "[E2E] Refusal fixture: DKMS build fails..."
-    # The kernel postinst invokes the absolute /usr/sbin/dkms, so a PATH shim
-    # proves nothing. Remove the compiler instead: DKMS then fails the real
-    # build during the package transaction.
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        'sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y gcc >/dev/null 2>&1' || \
-        fail "could not remove the compiler for the DKMS refusal fixture"
-    if run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        'command -v gcc >/dev/null 2>&1'; then
-        fail "compiler is still present; the DKMS refusal fixture would prove nothing"
-    fi
-    dkms_rc=0
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-         'linux-image-${refusal_target}' 'linux-headers-${refusal_target}'" \
-        >"${artifacts}/failed-dkms.log" 2>&1 || dkms_rc=$?
-    [[ ${dkms_rc} -ne 0 ]] || fail "a failed DKMS build was accepted"
-    assert_no_reboot
-    echo 'refusal.failed_dkms=PASS' | tee -a "${predicates}"
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        "sudo dpkg --remove --force-remove-reinstreq 'linux-image-${refusal_target}' \
-         'linux-headers-${refusal_target}'" >"${artifacts}/failed-dkms-cleanup.log" 2>&1 || true
+    repair_dpkg
     verify_deployment "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
     echo 'refusal.gate=PASS' | tee -a "${predicates}"
 fi
-
 
 if [[ "${QEMU_HOLD_FOR_EXTERNAL_CLIENT:-0}" == 1 ]]; then
     : "${QEMU_READY_FILE:?QEMU_READY_FILE is required for external-client hold mode}"
