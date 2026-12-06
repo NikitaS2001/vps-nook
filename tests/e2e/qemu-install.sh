@@ -956,11 +956,16 @@ PY
     module_srcversion="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         'cat /sys/module/amneziawg/srcversion')"
     [[ "${module_version}" == "${awg_version}" ]] || fail "loaded AWG module version mismatch: ${module_version}"
+    module_loaded=false
+    if [[ -n "${module_version}" && -n "${module_srcversion}" ]]; then
+        module_loaded=true
+    fi
     receipt_record="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels']['${kernel_target}'];print(r['phase'], r.get('srcversion',''))\"")"
+        "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels']['${kernel_target}'];print(r['phase'], r.get('srcversion',''))\"")" || \
+        fail "could not read the target AWG receipt after reboot"
     receipt_phase="${receipt_record%% *}"
     receipt_srcversion="${receipt_record#* }"
-    hook_ok="$(python3 - "${ROOT_DIR}" "${booted}" "${kernel_target}" "${receipt_phase}" <<'PY'
+    hook_ok="$(python3 - "${ROOT_DIR}" "${booted}" "${kernel_target}" "${receipt_phase}" "${module_loaded}" <<'PY'
 import importlib.util, sys
 from pathlib import Path
 spec = importlib.util.spec_from_file_location(
@@ -969,7 +974,7 @@ plan = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = plan
 spec.loader.exec_module(plan)
 print(plan.hook_evidence_ok(booted=sys.argv[2], target=sys.argv[3],
-                            module_loaded=bool(sys.argv[5]),
+                            module_loaded=sys.argv[5] == "true",
                             receipt_phase=sys.argv[4]))
 PY
 )"
