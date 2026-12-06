@@ -75,7 +75,8 @@ VMS += tuple(
          (("QEMU_IMAGE", image), ("QEMU_IMAGE_SHA256", checksum), ("QEMU_USER", user),
           ("QEMU_RAM_MIB", ram), ("NOOK_VPN_BACKEND", "awg")))
     for os_id, (image, checksum, user, ram) in FRESH_IMAGES.items()
-    for mode, extra in (("upgrade", ()), ("refusal", ("--refusal",)))
+    for mode, extra in (("upgrade", ()), ("refusal-dkms", ("--refusal=dkms",)),
+                        ("refusal-headers", ("--refusal=headers",)))
 )
 
 # Historical boundaries are independent of registration so deleting a script
@@ -125,7 +126,8 @@ def validate_registry(root: Path, contracts=CONTRACTS, vms=VMS):
     required_vms = {'qemu-services', 'extension-vaultwarden', 'remote-ssh', 'lifecycle-upgrade-restore',
                     'controller-debian-awg', 'controller-ubuntu-awg',
                     'awg-kernel-upgrade-debian', 'awg-kernel-upgrade-ubuntu',
-                    'awg-kernel-refusal-debian', 'awg-kernel-refusal-ubuntu'} | {
+                    'awg-kernel-refusal-dkms-debian', 'awg-kernel-refusal-dkms-ubuntu',
+                    'awg-kernel-refusal-headers-debian', 'awg-kernel-refusal-headers-ubuntu'} | {
         f'fresh-{os_id}-{backend}-{policy}'
         for os_id in ('debian', 'ubuntu') for backend in ('wg', 'awg') for policy in ('services', 'full')
     }
@@ -156,9 +158,10 @@ def validate_registry(root: Path, contracts=CONTRACTS, vms=VMS):
             raise ValueError("kernel upgrade case must use only the kernel_upgrade mark: " + case.id)
         if "--probe-only" in case.argv:
             raise ValueError("registered kernel upgrade case must run the full scenario: " + case.id)
-        if case.id.startswith("awg-kernel-refusal-") and "--refusal" not in case.argv:
-            raise ValueError("refusal case must pass --refusal: " + case.id)
-        if case.id.startswith("awg-kernel-upgrade-") and "--refusal" in case.argv:
+        refusal_args = [arg for arg in case.argv if arg.startswith("--refusal")]
+        if case.id.startswith("awg-kernel-refusal-") and not refusal_args:
+            raise ValueError("refusal case must pass --refusal=<mode>: " + case.id)
+        if case.id.startswith("awg-kernel-upgrade-") and refusal_args:
             raise ValueError("upgrade case must not pass --refusal: " + case.id)
         if not any(name == "NOOK_VPN_BACKEND" and value == "awg" for name, value in case.env):
             raise ValueError("kernel upgrade case must select the awg backend: " + case.id)

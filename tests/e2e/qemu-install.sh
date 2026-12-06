@@ -6,7 +6,7 @@
 #   tests/e2e/qemu-install.sh [--reboot-test] [--client-test]
 #       [--idempotency-test] [--bootstrap-timeout-test]
 #       [--stopped-container-test] [--invalid-caddy-test] [--vaultwarden-test]
-#       [--kernel-upgrade-test] [--kernel-refusal-test]
+#       [--kernel-upgrade-test] [--kernel-refusal-test=dkms|headers]
 #
 # Env:
 #   QEMU_IMAGE       cloud image URL or local .img/.qcow2 path
@@ -151,7 +151,7 @@ DO_STOPPED_CONTAINER=false
 DO_INVALID_CADDY=false
 DO_VAULTWARDEN=false
 DO_KERNEL_UPGRADE=false
-DO_KERNEL_REFUSAL=false
+DO_KERNEL_REFUSAL=""
 for arg in "$@"; do
     case "${arg}" in
         --reboot-test) DO_REBOOT=true ;;
@@ -162,7 +162,7 @@ for arg in "$@"; do
         --invalid-caddy-test) DO_INVALID_CADDY=true; DO_IDEMPOTENCY=true ;;
         --vaultwarden-test) DO_VAULTWARDEN=true; DO_CLIENT_TEST=true ;;
         --kernel-upgrade-test) DO_KERNEL_UPGRADE=true; DO_CLIENT_TEST=true; DO_IDEMPOTENCY=true ;;
-        --kernel-refusal-test) DO_KERNEL_REFUSAL=true ;;
+        --kernel-refusal-test=*) DO_KERNEL_REFUSAL="${arg#*=}" ;;
         *) fail "Unknown argument: ${arg}" ;;
     esac
 done
@@ -1196,37 +1196,26 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
     echo "[E2E] Invalid candidate preserved live state; valid recovery reloaded without recreation"
 fi
 
-if [[ "${DO_KERNEL_REFUSAL}" == "true" ]]; then
-    echo "[E2E] Qualifying forward kernel-update refusals..."
+if [[ -n "${DO_KERNEL_REFUSAL}" ]]; then
+    case "${DO_KERNEL_REFUSAL}" in
+        dkms|headers) ;;
+        *) fail "--kernel-refusal-test must be dkms or headers" ;;
+    esac
+    echo "[E2E] Qualifying the forward kernel-update refusal: ${DO_KERNEL_REFUSAL}..."
     admin="sysadmin@127.0.0.1"
-    artifacts="${E2E_ARTIFACT_DIR:-${ROOT_DIR}/tests/e2e/artifacts/kernel-refusal-${QEMU_USER}}"
+    artifacts="${E2E_ARTIFACT_DIR:-${ROOT_DIR}/tests/e2e/artifacts/kernel-refusal-${DO_KERNEL_REFUSAL}-${QEMU_USER}}"
     install -d -m 0700 "${artifacts}"
     predicates="${artifacts}/refusal.log"
     : >"${predicates}"
     kernel_before="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'uname -r')"
     boot_before="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         'cat /proc/sys/kernel/random/boot_id')"
+    echo "refusal.mode=${DO_KERNEL_REFUSAL}" | tee -a "${predicates}"
     echo "refusal.kernel_before=${kernel_before}" | tee -a "${predicates}"
-
-    repair_dpkg() {
-        local target="$1" audit
-        # Purge the refused target explicitly: a successful DKMS build still
-        # cannot configure it, because the Nook hook requires an installed
-        # receipt that only the role creates.
-        run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-            "sudo dpkg --configure -a >/dev/null 2>&1 || true
-             sudo dpkg --purge --force-all 'linux-image-${target}' 'linux-headers-${target}' >/dev/null 2>&1 || true
-             sudo apt-get -f install -y >/dev/null 2>&1 || true" 2>/dev/null || true
-        audit="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-            'sudo dpkg --audit' 2>/dev/null || true)"
-        if printf '%s\n' "${audit}" | grep -qF "${target}"; then
-            fail "dpkg remained inconsistent for the refused target ${target}: ${audit}"
-        fi
-    }
 
     if ! run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         'sudo apt-get update -qq' >"${artifacts}/apt-update.log" 2>&1; then
-        fail "refusal fixtures could not refresh the signed distro archive index"
+        fail "refusal fixture could not refresh the signed distro archive index"
     fi
     run_remote_stdin "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo bash -s' \
         >"${artifacts}/available.txt" <<'REMOTE'
@@ -1268,74 +1257,52 @@ PY
     refusal_outcome="$(printf '%s\n' "${decision}" | sed -n 's/^outcome=//p')"
     refusal_target="$(printf '%s\n' "${decision}" | sed -n 's/^target=//p')"
     [[ "${refusal_outcome}" == "TARGET" ]] || \
-        fail "refusal fixtures need an available target kernel, got ${refusal_outcome}"
+        fail "refusal fixture needs an available target kernel, got ${refusal_outcome}"
     echo "refusal.target=${refusal_target}" | tee -a "${predicates}"
 
-    assert_no_reboot() {
-        local booted id
-        booted="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'uname -r')"
-        id="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-            'cat /proc/sys/kernel/random/boot_id')"
-        [[ "${booted}" == "${kernel_before}" ]] || fail "refusal rebooted onto ${booted}"
-        [[ "${id}" == "${boot_before}" ]] || fail "refusal changed the boot identity"
-        verify_deployment "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
-    }
+    if [[ "${DO_KERNEL_REFUSAL}" == "dkms" ]]; then
+        # The kernel postinst calls the absolute /usr/sbin/dkms, so a PATH shim
+        # proves nothing. Disable the compiler so the real DKMS build fails.
+        # shellcheck disable=SC2016  # expanded by the guest shell, not locally
+        run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+            'for tool in gcc cc; do sudo test ! -e "/usr/bin/${tool}" || sudo mv "/usr/bin/${tool}" "/usr/bin/${tool}.nook-disabled"; done' || \
+            fail "could not disable the compiler for the DKMS refusal fixture"
+        refusal_rc=0
+        run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+            "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+             'linux-image-${refusal_target}' 'linux-headers-${refusal_target}'" \
+            >"${artifacts}/transaction.log" 2>&1 || refusal_rc=$?
+        grep -q "Bad return status for module build" "${artifacts}/transaction.log" || \
+            fail "the DKMS refusal did not fail for the module build"
+        signature='failed_dkms'
+    else
+        refusal_rc=0
+        run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+            "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+             'linux-image-${refusal_target}'" \
+            >"${artifacts}/transaction.log" 2>&1 || refusal_rc=$?
+        grep -q "zz-vps-nook-awg" "${artifacts}/transaction.log" || \
+            fail "the headers refusal did not reach the Nook verification hook"
+        grep -q "AWG refused" "${artifacts}/transaction.log" || \
+            fail "the headers refusal was not attributed to the Nook hook"
+        signature='missing_headers'
+    fi
+    [[ ${refusal_rc} -ne 0 ]] || fail "the ${DO_KERNEL_REFUSAL} refusal transaction was accepted"
 
-    # Refusal 1: the real DKMS build fails while the postinst attempts it.
-    echo "[E2E] Refusal fixture: DKMS build fails..."
-    # shellcheck disable=SC2016  # expanded by the guest shell, not locally
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        'for tool in gcc cc; do sudo test ! -e "/usr/bin/${tool}" || sudo mv "/usr/bin/${tool}" "/usr/bin/${tool}.nook-disabled"; done' || \
-        fail "could not disable the compiler for the DKMS refusal fixture"
-    dkms_rc=0
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-         'linux-image-${refusal_target}' 'linux-headers-${refusal_target}'" \
-        >"${artifacts}/failed-dkms.log" 2>&1 || dkms_rc=$?
-    # shellcheck disable=SC2016  # expanded by the guest shell, not locally
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        'for tool in gcc cc; do sudo test ! -e "/usr/bin/${tool}.nook-disabled" || sudo mv "/usr/bin/${tool}.nook-disabled" "/usr/bin/${tool}"; done' || true
-    [[ ${dkms_rc} -ne 0 ]] || fail "a failed DKMS build was accepted"
-    grep -q "Bad return status for module build" "${artifacts}/failed-dkms.log" || \
-        fail "the DKMS refusal transaction did not fail for the module build"
-    assert_no_reboot
-    refusal_receipt="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+    booted="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'uname -r')"
+    [[ "${booted}" == "${kernel_before}" ]] || fail "refusal rebooted onto ${booted}"
+    boot_after="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'cat /proc/sys/kernel/random/boot_id')"
+    [[ "${boot_after}" == "${boot_before}" ]] || fail "refusal changed the boot identity"
+    refusal_phase="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels'].get('${refusal_target}');print(r['phase'] if r else 'absent')\"")"
-    case "${refusal_receipt}" in
+    case "${refusal_phase}" in
         absent|built) ;;
-        *) fail "refused DKMS target left a false ready receipt: ${refusal_receipt}" ;;
+        *) fail "refused target left a false ready receipt: ${refusal_phase}" ;;
     esac
-    echo 'refusal.failed_dkms=PASS' | tee -a "${predicates}"
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        "sudo dpkg --remove --force-remove-reinstreq --force-depends \
-         'linux-image-${refusal_target}' 'linux-headers-${refusal_target}'" \
-        >"${artifacts}/failed-dkms-cleanup.log" 2>&1 || true
-    repair_dpkg "${refusal_target}"
-
-    # Refusal 2: the image is available but its matching headers are not installed.
-    echo "[E2E] Refusal fixture: matching headers absent..."
-    missing_rc=0
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-         'linux-image-${refusal_target}'" >"${artifacts}/missing-headers.log" 2>&1 || missing_rc=$?
-    [[ ${missing_rc} -ne 0 ]] || fail "a target kernel without matching headers was accepted"
-    grep -q "zz-vps-nook-awg" "${artifacts}/missing-headers.log" || \
-        fail "the headers refusal transaction did not reach the AWG verification hook"
-    grep -q "AWG refused" "${artifacts}/missing-headers.log" || \
-        fail "the headers refusal was not attributed to the AWG hook"
-    assert_no_reboot
-    refusal_receipt="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels'].get('${refusal_target}');print(r['phase'] if r else 'absent')\"")"
-    case "${refusal_receipt}" in
-        absent|built) ;;
-        *) fail "refused headers target left a false ready receipt: ${refusal_receipt}" ;;
-    esac
-    echo 'refusal.missing_headers=PASS' | tee -a "${predicates}"
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        "sudo dpkg --remove --force-remove-reinstreq --force-depends 'linux-image-${refusal_target}'" \
-        >"${artifacts}/missing-headers-cleanup.log" 2>&1 || true
-    repair_dpkg "${refusal_target}"
     verify_deployment "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
+    echo "refusal.${signature}=PASS" | tee -a "${predicates}"
+    echo "refusal.receipt=${refusal_phase}" | tee -a "${predicates}"
     echo 'refusal.gate=PASS' | tee -a "${predicates}"
 fi
 

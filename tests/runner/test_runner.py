@@ -148,10 +148,10 @@ def test_registry_rejects_loss(source_root, mutation):
         vms = tuple(replace(case, marks=("qemu",)) if case.id.startswith("awg-kernel-upgrade-") else case
                     for case in vms)
     elif mutation == "refusal-missing-flag":
-        vms = tuple(replace(case, argv=tuple(arg for arg in case.argv if arg != "--refusal"))
-                    if case.id == "awg-kernel-refusal-debian" else case for case in vms)
+        vms = tuple(replace(case, argv=tuple(arg for arg in case.argv if not arg.startswith("--refusal")))
+                    if case.id == "awg-kernel-refusal-dkms-debian" else case for case in vms)
     elif mutation == "refusal-on-upgrade":
-        vms = tuple(replace(case, argv=(*case.argv, "--refusal"))
+        vms = tuple(replace(case, argv=(*case.argv, "--refusal=headers"))
                     if case.id == "awg-kernel-upgrade-ubuntu" else case for case in vms)
     elif mutation == "kernel-upgrade-probe-only":
         vms = tuple(replace(case, argv=(*case.argv, "--probe-only"))
