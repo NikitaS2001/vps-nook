@@ -1282,18 +1282,22 @@ PY
         'sudo dpkg --configure -a >/dev/null 2>&1 || true'
 
     echo "[E2E] Refusal fixture: DKMS build fails..."
+    # Force the pinned module's own build to fail. The kernel postinst calls the
+    # absolute /usr/sbin/dkms, so a PATH shim would not prove anything.
     run_remote_stdin "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo bash -s' <<'REMOTE'
 set -eu
-printf '#!/bin/sh\nexit 1\n' >/usr/local/sbin/dkms
-chmod 0755 /usr/local/sbin/dkms
+found=0
+while IFS= read -r -d '' config; do
+    sed -i -E 's/^MAKE\[0\]=.*/MAKE[0]="false"/' "${config}"
+    found=1
+done < <(find /var/lib/dkms/amneziawg -name dkms.conf -print0)
+[ "${found}" = 1 ]
 REMOTE
     dkms_rc=0
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
          'linux-image-${refusal_target}' 'linux-headers-${refusal_target}'" \
         >"${artifacts}/failed-dkms.log" 2>&1 || dkms_rc=$?
-    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        'sudo rm -f /usr/local/sbin/dkms' || true
     [[ ${dkms_rc} -ne 0 ]] || fail "a failed DKMS build was accepted"
     assert_no_reboot
     echo 'refusal.failed_dkms=PASS' | tee -a "${predicates}"
