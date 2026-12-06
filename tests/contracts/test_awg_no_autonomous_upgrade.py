@@ -56,9 +56,15 @@ def test_helper_still_refuses_automatic_reboot_before_awg_selection():
 
 
 def test_ready_state_is_only_stamped_by_the_role_owner():
-    sources = "".join(path.read_text(encoding="utf-8") for path in ROLE_TASKS.glob("*.yml"))
-    assert "awg_module.py" in sources
-    assert "ready" in sources
+    """`ready` must be reached through the helper's own CLI dispatch only."""
     helper = HELPER.read_text(encoding="utf-8")
     assert "def mark_ready(" in helper
-    assert "phase = 'ready'" in helper or "phase': 'ready'" in helper or "'ready'" in helper
+    assert "elif args.action == 'ready':" in helper
+    assert "mark_ready(args.kernel)" in helper
+    ready_owners = [
+        path.name
+        for path in sorted(ROLE_TASKS.glob("*.yml"))
+        if "awg_module.py, ready]" in path.read_text(encoding="utf-8")
+    ]
+    assert ready_owners == ["netfilter_modules.yml"]
+    assert "awg_module.py preflight" in (ROLE_TASKS / "main.yml").read_text(encoding="utf-8")

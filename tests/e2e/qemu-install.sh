@@ -901,25 +901,49 @@ PY
     [[ -n "${awg_version}" ]] || fail "could not derive the pinned AWG module version"
 
     echo "[E2E] Installing ${kernel_target} with matching headers through the signed distro path..."
+    install_rc=0
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
          'linux-image-${kernel_target}' 'linux-headers-${kernel_target}'" \
-        >"${artifacts}/kernel-install.log" 2>&1 || fail "kernel package transaction failed"
+        >"${artifacts}/kernel-install.log" 2>&1 || install_rc=$?
 
     echo "[E2E] Verifying hook evidence and the installed receipt for the target ABI before reboot..."
+    verify_rc=0
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "sudo /usr/bin/python3 /usr/local/lib/vps-nook/awg_module.py verify-update --kernel '${kernel_target}'" \
-        >"${artifacts}/kernel-verify-update.log" 2>&1 || \
-        fail "AWG verify-update did not accept the target kernel receipt before reboot"
+        >"${artifacts}/kernel-verify-update.log" 2>&1 || verify_rc=$?
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo dkms status' \
         >"${artifacts}/kernel-dkms-status.log"
-    awk -F', ' -v target="${kernel_target}" \
-        '$2 == target && /: installed$/ { found = 1 } END { exit found ? 0 : 1 }' \
-        "${artifacts}/kernel-dkms-status.log" || \
-        fail "DKMS did not report the pinned module installed for ${kernel_target}"
+    dkms_ok=false
+    if awk -F', ' -v target="${kernel_target}" -v pinned="amneziawg/${awg_version}+nook." \
+        'index($1, pinned) == 1 && $2 == target && /: installed$/ { found = 1 } END { exit found ? 0 : 1 }' \
+        "${artifacts}/kernel-dkms-status.log"; then
+        dkms_ok=true
+    fi
+    transaction_class="$(python3 - "${ROOT_DIR}" "${install_rc}" "${verify_rc}" "${dkms_ok}" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location(
+    "kernel_upgrade_plan", Path(sys.argv[1], "tests/e2e/kernel_upgrade_plan.py"))
+plan = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = plan
+spec.loader.exec_module(plan)
+print(plan.classify_transaction(install_rc=int(sys.argv[2]), verify_rc=int(sys.argv[3]),
+                                dkms_installed=sys.argv[4] == "true"))
+PY
+)"
+    echo "predicate.kernel_transaction=${transaction_class}" | tee -a "${predicates}"
+    [[ "${transaction_class}" == "OK" ]] || \
+        fail "AWG forward kernel transaction failed: ${transaction_class}"
     run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "dpkg-query -W 'linux-image-${kernel_target}' 'linux-headers-${kernel_target}'" \
         >"${artifacts}/kernel-package-versions.log"
+    # shellcheck disable=SC2016  # expanded by the guest shell, not locally
+    run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'for hook in /etc/kernel/postinst.d/zz-vps-nook-awg /etc/kernel/header_postinst.d/zz-vps-nook-awg; do
+             sudo test -f "$hook" && sudo test -x "$hook" && sudo grep -q verify-update "$hook" || exit 1
+         done' || fail "automatic AWG kernel verification hooks are missing or not executable"
+    echo 'predicate.kernel_hook_files=PASS' | tee -a "${predicates}"
     echo 'predicate.kernel_hook_evidence=PASS' | tee -a "${predicates}"
 
     echo "[E2E] Rebooting onto the target kernel..."
@@ -944,7 +968,8 @@ spec = importlib.util.spec_from_file_location(
 plan = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = plan
 spec.loader.exec_module(plan)
-print(plan.hook_evidence_ok(booted=sys.argv[2], target=sys.argv[3], module_loaded=True,
+print(plan.hook_evidence_ok(booted=sys.argv[2], target=sys.argv[3],
+                            module_loaded=bool(sys.argv[5]),
                             receipt_phase=sys.argv[4]))
 PY
 )"
@@ -973,7 +998,9 @@ PY
         "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));print(d['kernels']['${kernel_target}']['phase'])\"")"
     [[ "${receipt_phase_after}" == "ready" ]] || \
         fail "receipt did not reach ready after the first controller pass: ${receipt_phase_after}"
-    echo "predicate.kernel_receipt_after_first_pass=${receipt_phase_after}" | tee -a "${predicates}"
+    receipt_ready_record="$(run_remote "${admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels']['${kernel_target}'];print(r['phase'], r.get('module_sha256',''), r.get('srcversion',''), r.get('vermagic',''))\"")"
+    echo "predicate.kernel_receipt_after_first_pass=${receipt_ready_record}" | tee -a "${predicates}"
 
     echo "predicate.kernel_after=${booted}" | tee -a "${predicates}"
     echo "predicate.kernel_module_version=${module_version}" | tee -a "${predicates}"
@@ -1050,8 +1077,8 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
         # identity instead of the task's changed flag.
         receipt_after_rerun="$(run_remote "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" \
             "${TMP_DIR}/id_ed25519" \
-            "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels']['${kernel_target}'];print(r['phase'], r.get('srcversion',''))\"")"
-        [[ "${receipt_after_rerun}" == "${receipt_record}" ]] || \
+            "sudo /usr/bin/python3 -I -c \"import json;d=json.load(open('/var/lib/vps-nook/amneziawg/receipt.json'));r=d['kernels']['${kernel_target}'];print(r['phase'], r.get('module_sha256',''), r.get('srcversion',''), r.get('vermagic',''))\"")"
+        [[ "${receipt_after_rerun}" == "${receipt_ready_record}" ]] || \
             fail "AWG receipt identity changed on the no-change rerun"
         module_srcversion_after="$(run_remote "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" \
             "${TMP_DIR}/id_ed25519" 'cat /sys/module/amneziawg/srcversion')"
