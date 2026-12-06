@@ -146,6 +146,15 @@ def validate_registry(root: Path, contracts=CONTRACTS, vms=VMS):
         raise ValueError("unexpected VM scenario marks: " + repr(sorted(marks - allowed_vm_marks)))
     if not allowed_vm_marks <= marks:
         raise ValueError("required VM scenario marks are missing: " + repr(sorted(allowed_vm_marks - marks)))
+    for case in vms:
+        if not case.id.startswith("awg-kernel-upgrade-"):
+            continue
+        if case.marks != ("kernel_upgrade",):
+            raise ValueError("kernel upgrade case must use only the kernel_upgrade mark: " + case.id)
+        if "--probe-only" in case.argv:
+            raise ValueError("registered kernel upgrade case must run the full scenario: " + case.id)
+        if not any(name == "NOOK_VPN_BACKEND" and value == "awg" for name, value in case.env):
+            raise ValueError("kernel upgrade case must select the awg backend: " + case.id)
     for case in cases:
         if not (root / case.argv[1]).is_file():
             raise ValueError("registered script is missing: " + case.id)

@@ -1010,7 +1010,7 @@ PY
     echo "predicate.kernel_after=${booted}" | tee -a "${predicates}"
     echo "predicate.kernel_module_version=${module_version}" | tee -a "${predicates}"
     echo "predicate.kernel_module_srcversion=${module_srcversion}" | tee -a "${predicates}"
-    echo 'predicate.kernel_update=PASS' | tee -a "${predicates}"
+    echo 'predicate.kernel_forward_update=PASS' | tee -a "${predicates}"
 fi
 
 if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
@@ -1089,7 +1089,14 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
             "${TMP_DIR}/id_ed25519" 'cat /sys/module/amneziawg/srcversion')"
         [[ "${module_srcversion_after}" == "${module_srcversion}" ]] || \
             fail "loaded AWG identity changed on the no-change rerun"
+        verify_task_unchanged "${idempotency_log}" \
+            "AmneziaWG | Prepare | Build install and verify running-kernel module" || \
+            fail "AWG module preparation reported a change on the no-change rerun"
+        verify_task_unchanged "${idempotency_log}" \
+            "Netfilter | Runtime | Confirm persistent AmneziaWG readiness" || \
+            fail "AWG readiness reported a change on the no-change rerun"
         echo "predicate.kernel_receipt_after_rerun=${receipt_after_rerun}" | tee -a "${predicates}"
+        echo 'predicate.kernel_gate=PASS' | tee -a "${predicates}"
     fi
     [[ "$(remote_reload_count "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519")" == 0 ]] || \
         fail "Caddy reload was invoked on a no-change rerun"

@@ -120,7 +120,8 @@ def test_bootstrap_help(source_root, tmp_path):
 
 @pytest.mark.parametrize("mutation", ["missing", "duplicate", "renamed", "vm", "extension-missing",
                                      "extension-in-core", "extension-core-marker", "extension-disabled",
-                                     "kernel-upgrade-missing", "kernel-upgrade-wrong-marks", "lifecycle-wrong-marks"])
+                                     "kernel-upgrade-missing", "kernel-upgrade-wrong-marks", "lifecycle-wrong-marks",
+                                     "kernel-upgrade-probe-only"])
 def test_registry_rejects_loss(source_root, mutation):
     from dataclasses import replace
     contracts, vms = CONTRACTS, VMS
@@ -145,6 +146,9 @@ def test_registry_rejects_loss(source_root, mutation):
     elif mutation == "kernel-upgrade-wrong-marks":
         vms = tuple(replace(case, marks=("qemu",)) if case.id.startswith("awg-kernel-upgrade-") else case
                     for case in vms)
+    elif mutation == "kernel-upgrade-probe-only":
+        vms = tuple(replace(case, argv=(*case.argv, "--probe-only"))
+                    if case.id == "awg-kernel-upgrade-ubuntu" else case for case in vms)
     elif mutation == "lifecycle-wrong-marks":
         vms = tuple(replace(case, marks=("kernel_upgrade",))
                     if case.id == "lifecycle-upgrade-restore" else case for case in vms)
