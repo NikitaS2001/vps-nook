@@ -947,6 +947,12 @@ PY
 fi
 
 if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
+    mark_step() {
+        [[ -n "${E2E_ARTIFACT_DIR:-}" ]] || return 0
+        install -d -m 0700 "${E2E_ARTIFACT_DIR}"
+        printf '%s\n' "$1" >>"${E2E_ARTIFACT_DIR}/steps.log"
+    }
+    mark_step idempotency:start
     install_reload_audit \
         "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
     E2E_DOCKER_PATH="/tmp/e2e-docker-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -961,11 +967,13 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
         'sudo docker inspect caddy --format "{{.Id}}"')"
     caddy_admin_hash_before="$(remote_caddy_admin_hash \
         "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519")"
+    mark_step idempotency:container-ids
     echo "[E2E] Re-copying the repository into the guest (the reboot clears /tmp)..."
     copy_repo_to_guest \
         "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
     echo "[E2E] Re-running the installer to verify idempotency..."
     [[ "${DO_CLIENT_TEST}" != true ]] || run_guest_client check
+    mark_step idempotency:pre-rerun-client
     idempotency_log="${TMP_DIR}/idempotency.log"
     if ! run_repository_installer \
         "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" existing | \
@@ -977,6 +985,7 @@ if [[ "${DO_IDEMPOTENCY}" == "true" ]]; then
         fi
         fail "installer rerun failed after the forward kernel update"
     fi
+    mark_step idempotency:rerun-done
     echo "[E2E] Verifying the stack after the second installer run..."
     verify_deployment "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
     [[ "${DO_CLIENT_TEST}" != true ]] || run_guest_client check
