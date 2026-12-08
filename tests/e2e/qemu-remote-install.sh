@@ -657,6 +657,10 @@ PY
             tail -40 >"${kernel_artifacts}/controller-play-tail.log"
         tail -40 "${log}" >&2
     }
+    # The earlier full playbook already cut SSH over to the hardened port, so the
+    # controller passes must use the post-cutover inventory, not the direct one.
+    write_cleanup_inventory
+    record_authenticated_guest_host_key "127.0.0.1" "${QEMU_CLEANUP_PORT}"
     echo "[E2E] Running the first controller pass after the update..."
     if ! run_playbook "${kernel_artifacts}/controller-after-upgrade-1.log" "${ROOT_DIR}/site.yml"; then
         controller_play_log "${kernel_artifacts}/controller-after-upgrade-1.log"
