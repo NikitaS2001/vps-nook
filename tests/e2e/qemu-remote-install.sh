@@ -651,17 +651,27 @@ PY
 
     # The first controller pass after the update may stamp the receipt; the
     # second pass must report no changes at all.
+    controller_play_log() {
+        local log="$1"
+        grep -E '^(TASK|PLAY RECAP|fatal|failed=|changed=|ok=|unreachable=)|^localhost ' "${log}" |
+            tail -40 >"${kernel_artifacts}/controller-play-tail.log"
+        tail -40 "${log}" >&2
+    }
     echo "[E2E] Running the first controller pass after the update..."
-    run_playbook "${TMP_DIR}/controller-after-upgrade-1.log" "${ROOT_DIR}/site.yml" || \
+    if ! run_playbook "${kernel_artifacts}/controller-after-upgrade-1.log" "${ROOT_DIR}/site.yml"; then
+        controller_play_log "${kernel_artifacts}/controller-after-upgrade-1.log"
         fail "first controller pass after the kernel update failed"
+    fi
     grep -Eq '^localhost +: ok=[0-9]+ +changed=[0-9]+ +unreachable=0 +failed=0' \
-        "${TMP_DIR}/controller-after-upgrade-1.log" || \
+        "${kernel_artifacts}/controller-after-upgrade-1.log" || \
         fail "first controller pass recap is not clean"
     echo "[E2E] Running the no-change controller rerun..."
-    run_playbook "${TMP_DIR}/controller-after-upgrade-2.log" "${ROOT_DIR}/site.yml" || \
+    if ! run_playbook "${kernel_artifacts}/controller-after-upgrade-2.log" "${ROOT_DIR}/site.yml"; then
+        controller_play_log "${kernel_artifacts}/controller-after-upgrade-2.log"
         fail "no-change controller rerun failed"
+    fi
     grep -Eq '^localhost +: ok=[0-9]+ +changed=0 +unreachable=0 +failed=0' \
-        "${TMP_DIR}/controller-after-upgrade-2.log" || \
+        "${kernel_artifacts}/controller-after-upgrade-2.log" || \
         fail "controller rerun after the kernel update was not a no-change run"
     echo 'controller.kernel_update=PASS' | tee -a "${kernel_predicates}"
     echo 'controller.no_change_rerun=PASS' | tee -a "${kernel_predicates}"
