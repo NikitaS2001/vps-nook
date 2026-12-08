@@ -626,25 +626,31 @@ PY
 
     echo "[E2E] Rebooting the controller-managed guest onto ${kernel_target}..."
     boot_id_before_upgrade="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
-        "${TMP_DIR}/id_ed25519" 'cat /proc/sys/kernel/random/boot_id')"
+        "${TMP_DIR}/id_ed25519" 'cat /proc/sys/kernel/random/boot_id')" || \
+        fail "could not read the boot identity before the kernel reboot"
     run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         'sudo systemctl reboot' || true
     require_rebooted "${controller_admin}" "${QEMU_ADMIN_PORT}" \
         "${TMP_DIR}/id_ed25519" "${boot_id_before_upgrade}" 60
-    sleep 20
+    # A changed boot id does not mean sshd already accepts new connections.
+    require_ssh_ready "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+        "${TMP_DIR}/id_ed25519" 60 || fail "guest SSH did not become ready after the kernel reboot"
     controller_booted="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
-        "${TMP_DIR}/id_ed25519" 'uname -r')"
+        "${TMP_DIR}/id_ed25519" 'uname -r')" || \
+        fail "could not read the running kernel after the reboot"
     [[ "${controller_booted}" == "${kernel_target}" ]] || \
         fail "controller guest booted ${controller_booted}, expected ${kernel_target}"
     controller_module="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
-        "${TMP_DIR}/id_ed25519" 'cat /sys/module/amneziawg/version')"
+        "${TMP_DIR}/id_ed25519" 'cat /sys/module/amneziawg/version')" || \
+        fail "could not read the loaded AWG module after the reboot"
     [[ "${controller_module}" == "3.0.20260805" ]] || \
         fail "controller guest loaded an unexpected AWG module: ${controller_module}"
     run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
         "sudo docker exec wg-easy $(vpn_executable) show wg0" >/dev/null || \
         fail "controller guest AWG interface is unusable on the target kernel"
     controller_sshd="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
-        "${TMP_DIR}/id_ed25519" 'sudo sha256sum /etc/ssh/sshd_config' | awk '{print $1}')"
+        "${TMP_DIR}/id_ed25519" 'sudo sha256sum /etc/ssh/sshd_config' | awk '{print $1}')" || \
+        fail "could not read the administrator SSH configuration after the reboot"
     [[ "${controller_sshd}" == "${sshd_before}" ]] || \
         fail "controller administrator SSH identity changed across the kernel update"
     verify_deployment "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
