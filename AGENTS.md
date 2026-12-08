@@ -42,6 +42,7 @@ Service state defaults to `/opt/vps-nook`; encrypted installer inputs live in `/
 | Public inputs | Role defaults, argument specs/preflight, `group_vars/all`, role READMEs and contracts; hardening metadata: `roles/vps_hardening/meta/main.yml`; orchestration specs: `roles/vps_orchestration/meta/argument_specs.yml` |
 | Installer | `install.sh`, `tests/installer/`, relevant validation contracts, `docs/getting-started.md`, `docs/configuration.md` |
 | Live operations | Matching `scripts/backup.sh`, `scripts/restore.sh` or `scripts/synthetic-check.sh` and `docs/operations.md` |
+| Kernel-update gate | `tests/e2e/awg-kernel-upgrade.sh`, `tests/e2e/kernel_upgrade_plan.py`, harness blocks in `tests/e2e/qemu-install.sh` and `tests/e2e/qemu-remote-install.sh`; contracts `tests/contracts/test_kernel_upgrade_plan.py` and `tests/contracts/test_awg_no_autonomous_upgrade.py`; on-demand gate in `.github/workflows/weekly.yml`, never a required pull-request check |
 | Releases | Release scripts, `.github/workflows/release.yml`, `docs/releasing.md`; complete acceptance before tagging, then use the publisher script for the verified draft |
 | Private extensions | `docs/extensions.md`, `examples/README.md`, `examples/<service>/README.md` (service procedure owner), `tests/validation/examples-contract.sh` |
 

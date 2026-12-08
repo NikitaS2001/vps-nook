@@ -6,6 +6,7 @@ Notable changes are recorded here. The project follows Semantic Versioning.
 
 - Name the VPN backend owner, commit conventions and the ownership of `AGENTS.md` itself in `AGENTS.md`.
 - Gate pull requests that change owned surfaces without `AGENTS.md`, and verify the instruction-file size ceiling and every repository path it names.
+- Qualify forward AWG kernel updates: a registered `kernel_upgrade` gate proves the signed distro update, the pinned DKMS hook, the loaded module, a fresh handshake, an unchanged rerun, and two real refusals on both supported distributions.
 - Add optional AmneziaWG support through `wg_amnezia_enabled`. Check the host kernel module. Persist it. Select it in wg-easy without a `/lib/modules` mount. Use `awg` for live interface checks.
 - Add installer backend choice and edit field 8. The `NOOK_VPN_BACKEND=wg|awg` input defaults to WG, independently of `services`/`full` routing.
 - Persist the canonical encrypted backend value. Legacy vaults remain WG. Reruns preserve saved vault/password bytes, accept matching backend input, and reject switches.
