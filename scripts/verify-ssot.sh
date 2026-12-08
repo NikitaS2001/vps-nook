@@ -450,6 +450,25 @@ check((root / "pytest.ini").is_file(), "pytest configuration is missing")
 check((root / "tests/registry.py").is_file(), "pytest contract registry is missing")
 check(not (root / "tests/validation/manifest.txt").exists(), "legacy test dispatcher manifest remains")
 
+agents = read("AGENTS.md")
+agents_bytes = len(agents.encode("utf-8"))
+check(agents_bytes <= 14336, f"AGENTS.md exceeds the 14 KiB ceiling: {agents_bytes} bytes")
+
+missing_agents_paths = []
+for reference in sorted({item.group(1) for item in re.finditer(r"`([^`\n]+)`", agents)}):
+    if " " in reference or "<" in reference or reference.startswith(("/", "~")):
+        continue
+    if not re.search(r"\.(md|ya?ml|sh|py|cfg|toml|txt|ini|json)$|/", reference):
+        continue
+    if (root / reference).exists():
+        continue
+    if reference.startswith("."):
+        continue
+    if next(iter(root.rglob(Path(reference).name)), None) is not None:
+        continue
+    missing_agents_paths.append(reference)
+check(not missing_agents_paths, f"AGENTS.md names paths that do not exist: {missing_agents_paths}")
+
 if errors:
     for error in errors:
         print(f"[FAIL] {error}", file=sys.stderr)
