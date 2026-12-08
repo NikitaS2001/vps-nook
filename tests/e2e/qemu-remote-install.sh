@@ -277,6 +277,18 @@ ansible-vault encrypt --vault-password-file "${TMP_DIR}/vault_pass" \
 echo "[E2E] Installing controller collections from requirements.yml..."
 ansible-galaxy collection install -r "${ROOT_DIR}/requirements.yml" >/dev/null
 
+# Sanitized failure retention: hosted runs otherwise lose the only diagnostic
+# with the private scratch root. Only fixed Ansible markers and the recap are
+# copied, never raw variables or task output.
+retain_failure_tail() {
+    local log="$1" destination="${E2E_ARTIFACT_DIR:-}"
+    [[ -n ${destination} && -f ${log} ]] || return 0
+    install -d -m 0700 "${destination}"
+    grep -E '^(TASK \[|PLAY RECAP|fatal:|failed=|changed=|ok=|unreachable=|localhost +:)' "${log}" |
+        tail -60 >"${destination}/failure-tail.log" 2>/dev/null || true
+    grep -E '^(fatal:|.*msg:)' "${log}" | tail -12 >>"${destination}/failure-tail.log" 2>/dev/null || true
+}
+
 run_playbook() {
     local output_file="$1"
     local playbook="$2"
@@ -499,6 +511,7 @@ elif [[ "${DO_SSH_ROLLBACK}" != "true" ]]; then
     record_authenticated_guest_host_key "127.0.0.1" "${QEMU_CLEANUP_PORT}"
     echo "[E2E] Running the complete playbook in remote mode..."
     if ! run_playbook "${TMP_DIR}/full-ansible.log" "${ROOT_DIR}/site.yml"; then
+        retain_failure_tail "${TMP_DIR}/full-ansible.log"
         tail -n 80 "${TMP_DIR}/full-ansible.log" >&2
         fail "remote-mode playbook failed"
     fi
@@ -508,6 +521,7 @@ if [[ "${DO_SSH_CUTOVER}" == "true" ]]; then
     echo "[E2E] Running full playbook after SSH cutover..."
     write_cleanup_inventory
     if ! run_playbook "${TMP_DIR}/full-after-cutover.log" "${ROOT_DIR}/site.yml"; then
+        retain_failure_tail "${TMP_DIR}/full-after-cutover.log"
         tail -n 80 "${TMP_DIR}/full-after-cutover.log" >&2
         fail "remote-mode playbook failed after authenticated SSH cutover"
     fi

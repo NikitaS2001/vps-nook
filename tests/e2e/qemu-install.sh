@@ -407,6 +407,9 @@ run_repository_installer() {
     fi
     # Callers intentionally use this function in an if/pipeline, disabling
     # errexit within it. Provenance checks must not mask a failed installer.
+    if [[ ${installer_status} -ne 0 ]]; then
+        retain_failure_tail "${installer_log}"
+    fi
     return "${installer_status}"
 }
 
@@ -546,6 +549,18 @@ end = next((index for index in range(start, len(lines)) if lines[index].startswi
 if not any("skipping:" in line for line in lines[start:end]):
     raise SystemExit(1)
 PY
+}
+
+# Sanitized failure retention: hosted runs otherwise lose the only diagnostic
+# with the private scratch root. Only fixed Ansible markers and the recap are
+# copied, never raw variables or task output.
+retain_failure_tail() {
+    local log="$1" destination="${E2E_ARTIFACT_DIR:-}"
+    [[ -n ${destination} && -f ${log} ]] || return 0
+    install -d -m 0700 "${destination}"
+    grep -E '^(TASK \[|PLAY RECAP|fatal:|failed=|changed=|ok=|unreachable=|localhost +:)' "${log}" |
+        tail -60 >"${destination}/failure-tail.log" 2>/dev/null || true
+    grep -E '^(fatal:|.*msg:)' "${log}" | tail -12 >>"${destination}/failure-tail.log" 2>/dev/null || true
 }
 
 run_compose_deployment() {
