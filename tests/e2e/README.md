@@ -376,6 +376,10 @@ installer, client and controller helpers.
   and a decision: `TARGET`, `NO_NEWER_ABI`, `HEADERS_MISSING`, `APT_ERROR` or
   `UNSUPPORTED_INSTALLED`. An APT failure and a proven absence of a newer
   supported kernel are different outcomes and must not be conflated.
+- `--kernel-upgrade-test` on the controller harness installs the update through
+  the signed distro path, reboots, then runs the controller playbook twice: the
+  first pass may stamp the receipt, the second must report `changed=0` with the
+  administrator identity preserved.
 - The full scenario requires the target kernel and matching headers from the
   signed distro archive, proves the package transaction and hook evidence before
   reboot, then verifies the new boot ID, exact `uname`, the loaded pinned module

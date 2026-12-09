@@ -407,6 +407,9 @@ run_repository_installer() {
     fi
     # Callers intentionally use this function in an if/pipeline, disabling
     # errexit within it. Provenance checks must not mask a failed installer.
+    if [[ ${installer_status} -ne 0 ]]; then
+        retain_failure_tail "${installer_log}"
+    fi
     return "${installer_status}"
 }
 
@@ -546,6 +549,18 @@ end = next((index for index in range(start, len(lines)) if lines[index].startswi
 if not any("skipping:" in line for line in lines[start:end]):
     raise SystemExit(1)
 PY
+}
+
+# Sanitized failure retention: hosted runs otherwise lose the only diagnostic
+# with the private scratch root. Only fixed error markers and the recap are
+# copied, and anything that looks like a credential is dropped.
+retain_failure_tail() {
+    local log="$1" destination="${E2E_ARTIFACT_DIR:-}" filtered
+    [[ -n ${destination} && -f ${log} ]] || return 0
+    install -d -m 0700 "${destination}"
+    filtered="$(grep -aE '^(TASK \[|PLAY RECAP|fatal:|failed=|changed=|ok=|unreachable=|localhost +:|ERROR!|\[ERROR\]|\[WARN\]|\[FAIL\]|E: |Err:|error:|Installing |Downloading |Cannot |Could not |Timeout|timeout)' "${log}" 2>/dev/null |
+        grep -aviE 'password|secret|token|vault_[a-z]|private_key' | tail -60 || true)"
+    printf '%s\n' "${filtered}" >"${destination}/failure-tail.log"
 }
 
 run_compose_deployment() {

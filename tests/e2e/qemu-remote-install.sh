@@ -48,12 +48,14 @@ QEMU_WG_PORT="${QEMU_WG_PORT:-51822}"
 QEMU_ROLLBACK_PROBE_PORT="${QEMU_ROLLBACK_PROBE_PORT:-2299}"
 
 DO_REBOOT=false
+DO_KERNEL_UPGRADE=false
 DO_SSH_CUTOVER=false
 DO_SSH_ROLLBACK=false
 DO_UFW_BACKEND_FAILURE=false
 for arg in "$@"; do
     case "${arg}" in
         --reboot-test) DO_REBOOT=true ;;
+        --kernel-upgrade-test) DO_KERNEL_UPGRADE=true ;;
         --ssh-cutover-test) DO_SSH_CUTOVER=true ;;
         --ssh-rollback-test) DO_SSH_ROLLBACK=true ;;
         --ufw-backend-failure-test) DO_UFW_BACKEND_FAILURE=true ;;
@@ -274,6 +276,18 @@ ansible-vault encrypt --vault-password-file "${TMP_DIR}/vault_pass" \
 
 echo "[E2E] Installing controller collections from requirements.yml..."
 ansible-galaxy collection install -r "${ROOT_DIR}/requirements.yml" >/dev/null
+
+# Sanitized failure retention: hosted runs otherwise lose the only diagnostic
+# with the private scratch root. Only fixed error markers and the recap are
+# copied, and anything that looks like a credential is dropped.
+retain_failure_tail() {
+    local log="$1" destination="${E2E_ARTIFACT_DIR:-}" filtered
+    [[ -n ${destination} && -f ${log} ]] || return 0
+    install -d -m 0700 "${destination}"
+    filtered="$(grep -aE '^(TASK \[|PLAY RECAP|fatal:|failed=|changed=|ok=|unreachable=|localhost +:|ERROR!|\[ERROR\]|\[WARN\]|\[FAIL\]|E: |Err:|error:|Installing |Downloading |Cannot |Could not |Timeout|timeout)' "${log}" 2>/dev/null |
+        grep -aviE 'password|secret|token|vault_[a-z]|private_key' | tail -60 || true)"
+    printf '%s\n' "${filtered}" >"${destination}/failure-tail.log"
+}
 
 run_playbook() {
     local output_file="$1"
@@ -497,6 +511,7 @@ elif [[ "${DO_SSH_ROLLBACK}" != "true" ]]; then
     record_authenticated_guest_host_key "127.0.0.1" "${QEMU_CLEANUP_PORT}"
     echo "[E2E] Running the complete playbook in remote mode..."
     if ! run_playbook "${TMP_DIR}/full-ansible.log" "${ROOT_DIR}/site.yml"; then
+        retain_failure_tail "${TMP_DIR}/full-ansible.log"
         tail -n 80 "${TMP_DIR}/full-ansible.log" >&2
         fail "remote-mode playbook failed"
     fi
@@ -506,6 +521,7 @@ if [[ "${DO_SSH_CUTOVER}" == "true" ]]; then
     echo "[E2E] Running full playbook after SSH cutover..."
     write_cleanup_inventory
     if ! run_playbook "${TMP_DIR}/full-after-cutover.log" "${ROOT_DIR}/site.yml"; then
+        retain_failure_tail "${TMP_DIR}/full-after-cutover.log"
         tail -n 80 "${TMP_DIR}/full-after-cutover.log" >&2
         fail "remote-mode playbook failed after authenticated SSH cutover"
     fi
@@ -546,6 +562,143 @@ if [[ "${NOOK_VPN_BACKEND}" == awg ]]; then
             /opt/vps-nook/volumes/caddy/data/caddy/pki/authorities/local/root.crt
         cat "${ROOT_DIR}/tests/e2e/client-in-guest.sh"
     } | run_remote_stdin "sysadmin@127.0.0.1" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo bash -s'
+fi
+
+if [[ "${DO_KERNEL_UPGRADE}" == "true" ]]; then
+    echo "[E2E] Qualifying a forward kernel update through the controller..."
+    controller_admin="sysadmin@127.0.0.1"
+    kernel_artifacts="${E2E_ARTIFACT_DIR:-${TMP_DIR}}"
+    install -d -m 0700 "${kernel_artifacts}"
+    kernel_predicates="${kernel_artifacts}/controller-kernel-predicates.log"
+    : >"${kernel_predicates}"
+    kernel_before="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+        "${TMP_DIR}/id_ed25519" 'uname -r')"
+    sshd_before="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+        "${TMP_DIR}/id_ed25519" 'sudo sha256sum /etc/ssh/sshd_config' | awk '{print $1}')"
+    echo "controller.kernel_before=${kernel_before}" | tee -a "${kernel_predicates}"
+
+    run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'sudo apt-get update -qq' >"${kernel_artifacts}/controller-apt-update.log" 2>&1 || \
+        fail "controller kernel upgrade could not refresh the archive index"
+    run_remote_stdin "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo bash -s' \
+        >"${kernel_artifacts}/controller-available.txt" <<'REMOTE'
+set -euo pipefail
+. /etc/os-release
+case "${ID}" in
+  debian) image_pattern='^linux-image-6\.1\.0-[0-9]+-(cloud-)?amd64$'; header_pattern='^linux-headers-6\.1\.0-[0-9]+-(cloud-)?amd64$' ;;
+  ubuntu) image_pattern='^linux-image-6\.8\.0-[0-9]+-generic$'; header_pattern='^linux-headers-6\.8\.0-[0-9]+-generic$' ;;
+  *) exit 3 ;;
+esac
+echo '[available]'
+apt-cache search --names-only "${image_pattern}" | awk '{print $1}' | sed 's/^linux-image-//' | sort -u
+echo '[headers]'
+apt-cache search --names-only "${header_pattern}" | awk '{print $1}' | sort -u
+REMOTE
+    kernel_decision="$(python3 - "${ROOT_DIR}" "${QEMU_USER}" "${kernel_before}" \
+        "${kernel_artifacts}/controller-available.txt" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location(
+    "kernel_upgrade_plan", Path(sys.argv[1], "tests/e2e/kernel_upgrade_plan.py"))
+plan = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = plan
+spec.loader.exec_module(plan)
+available, headers, section = [], [], None
+for line in Path(sys.argv[4]).read_text().splitlines():
+    line = line.strip()
+    if line == "[available]":
+        section = available
+    elif line == "[headers]":
+        section = headers
+    elif line and section is not None:
+        section.append(line)
+result = plan.decide(distro=sys.argv[2], installed=sys.argv[3], available=available,
+                     headers=headers, apt_ok=True)
+print(f"outcome={result['outcome']}")
+print(f"target={result.get('target') or ''}")
+PY
+)"
+    kernel_outcome="$(printf '%s\n' "${kernel_decision}" | sed -n 's/^outcome=//p')"
+    kernel_target="$(printf '%s\n' "${kernel_decision}" | sed -n 's/^target=//p')"
+    [[ "${kernel_outcome}" == "TARGET" ]] || \
+        fail "controller kernel upgrade needs an available target, got ${kernel_outcome}"
+    echo "controller.kernel_target=${kernel_target}" | tee -a "${kernel_predicates}"
+
+    run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+         'linux-image-${kernel_target}' 'linux-headers-${kernel_target}'" \
+        >"${kernel_artifacts}/controller-install.log" 2>&1 || \
+        fail "controller kernel package transaction failed"
+    run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo /usr/bin/python3 /usr/local/lib/vps-nook/awg_module.py verify-update --kernel '${kernel_target}'" \
+        >"${kernel_artifacts}/controller-verify-update.log" 2>&1 || \
+        fail "controller kernel receipt is not installed before reboot"
+    awk -F', ' -v target="${kernel_target}" -v pinned="amneziawg/3.0.20260805+nook." \
+        'index($1, pinned) == 1 && $2 == target && /: installed$/ { found = 1 } END { exit found ? 0 : 1 }' \
+        <(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" 'sudo dkms status') || \
+        fail "controller kernel upgrade did not install the pinned DKMS module"
+
+    echo "[E2E] Rebooting the controller-managed guest onto ${kernel_target}..."
+    boot_id_before_upgrade="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+        "${TMP_DIR}/id_ed25519" 'cat /proc/sys/kernel/random/boot_id')" || \
+        fail "could not read the boot identity before the kernel reboot"
+    run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        'sudo systemctl reboot' || true
+    require_rebooted "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+        "${TMP_DIR}/id_ed25519" "${boot_id_before_upgrade}" 60
+    # A changed boot id does not mean sshd already accepts new connections.
+    require_ssh_ready "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+        "${TMP_DIR}/id_ed25519" 60 || fail "guest SSH did not become ready after the kernel reboot"
+    controller_booted="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+        "${TMP_DIR}/id_ed25519" 'uname -r')" || \
+        fail "could not read the running kernel after the reboot"
+    [[ "${controller_booted}" == "${kernel_target}" ]] || \
+        fail "controller guest booted ${controller_booted}, expected ${kernel_target}"
+    controller_module="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+        "${TMP_DIR}/id_ed25519" 'cat /sys/module/amneziawg/version')" || \
+        fail "could not read the loaded AWG module after the reboot"
+    [[ "${controller_module}" == "3.0.20260805" ]] || \
+        fail "controller guest loaded an unexpected AWG module: ${controller_module}"
+    run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+        "sudo docker exec wg-easy $(vpn_executable) show wg0" >/dev/null || \
+        fail "controller guest AWG interface is unusable on the target kernel"
+    controller_sshd="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+        "${TMP_DIR}/id_ed25519" 'sudo sha256sum /etc/ssh/sshd_config' | awk '{print $1}')" || \
+        fail "could not read the administrator SSH configuration after the reboot"
+    [[ "${controller_sshd}" == "${sshd_before}" ]] || \
+        fail "controller administrator SSH identity changed across the kernel update"
+    verify_deployment "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
+
+    # The first controller pass after the update may stamp the receipt; the
+    # second pass must report no changes at all.
+    controller_play_log() {
+        local log="$1"
+        grep -E '^(TASK|PLAY RECAP|fatal|failed=|changed=|ok=|unreachable=)|^localhost ' "${log}" |
+            tail -40 >"${kernel_artifacts}/controller-play-tail.log"
+        tail -40 "${log}" >&2
+    }
+    # The earlier full playbook already cut SSH over to the hardened port, so the
+    # controller passes must use the post-cutover inventory, not the direct one.
+    write_cleanup_inventory
+    record_authenticated_guest_host_key "127.0.0.1" "${QEMU_CLEANUP_PORT}"
+    echo "[E2E] Running the first controller pass after the update..."
+    if ! run_playbook "${kernel_artifacts}/controller-after-upgrade-1.log" "${ROOT_DIR}/site.yml"; then
+        controller_play_log "${kernel_artifacts}/controller-after-upgrade-1.log"
+        fail "first controller pass after the kernel update failed"
+    fi
+    grep -Eq '^localhost +: ok=[0-9]+ +changed=[0-9]+ +unreachable=0 +failed=0' \
+        "${kernel_artifacts}/controller-after-upgrade-1.log" || \
+        fail "first controller pass recap is not clean"
+    echo "[E2E] Running the no-change controller rerun..."
+    if ! run_playbook "${kernel_artifacts}/controller-after-upgrade-2.log" "${ROOT_DIR}/site.yml"; then
+        controller_play_log "${kernel_artifacts}/controller-after-upgrade-2.log"
+        fail "no-change controller rerun failed"
+    fi
+    grep -Eq '^localhost +: ok=[0-9]+ +changed=0 +unreachable=0 +failed=0' \
+        "${kernel_artifacts}/controller-after-upgrade-2.log" || \
+        fail "controller rerun after the kernel update was not a no-change run"
+    echo 'controller.kernel_update=PASS' | tee -a "${kernel_predicates}"
+    echo 'controller.no_change_rerun=PASS' | tee -a "${kernel_predicates}"
 fi
 
 echo "[E2E] PASS: remote-mode E2E succeeded in qemu/KVM"
