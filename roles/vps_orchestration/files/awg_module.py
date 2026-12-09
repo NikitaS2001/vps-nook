@@ -382,64 +382,93 @@ def official_version(version, origin):
     return digest
 
 
-def dependency_closure(cache, roots, origin):
-    """Resolve all Depends/PreDepends, including satisfied installed alternatives.
+def current_archive_sites(origin):
+    """Sites allowed to supply a dependency that is not installed yet."""
+    return ('deb.debian.org', 'security.debian.org') if origin == 'Debian' else (
+        'archive.ubuntu.com', 'security.ubuntu.com')
 
-    Installed versions must exist verbatim in signed current archives or the
-    declared historical Ubuntu base anchor. New dependencies use current
-    archives only; no silent downgrade, toolchain upgrade or provenance waiver.
-    Essential packages supply implicit shell/core utilities required by dpkg/DKMS.
+
+def from_current_archive(target):
+    """True when the target version comes from a signed current archive index."""
+    return target.downloadable and any(
+        item.archive != 'now' and getattr(item, 'site', None) in current_archive_sites(
+            'Debian' if item.origin == 'Debian' else 'Ubuntu') for item in target.origins)
+
+
+def dependency_closure(cache, roots, origin):
+    """Resolve all Depends/PreDepends for the bounded dependency roots.
+
+    Apt resolves the plan; this function only selects the exact versions to
+    authenticate and verify. Reimplementing dependency resolution made the
+    result depend on depcache state that marking mutates, which refused
+    satisfiable closures. Installed versions must exist verbatim in signed
+    archives, new dependencies come from current archives only, and no silent
+    downgrade or broad upgrade is accepted.
     """
     roots = list(roots) + [pkg.name for pkg in cache if pkg.essential and pkg.is_installed]
+    require(all(name in cache for name in roots), 'Missing required distro dependency package')
+    for name in roots:
+        pkg = cache[name]
+        if pkg.is_installed:
+            continue
+        require(pkg.candidate is not None, f'Missing distro dependency: {name}')
+        require(from_current_archive(pkg.candidate),
+                f'Historical archive cannot supply a new dependency: {name}')
+        pkg.mark_install(auto_fix=True, auto_inst=True, from_user=False)
+    require(not cache.broken_count, 'Broken distro dependency closure')
+
     selected = {}
+
+    def installed_version(pkg):
+        matches = [v for v in pkg.versions if v.version == pkg.installed.version and v.downloadable]
+        require(matches, f'The required installed version is unavailable in distro archives: '
+                f'{pkg.name}={pkg.installed.version}. Refresh the base image. Do not perform a broad upgrade.')
+        return matches[0]
+
+    def planned_version(pkg):
+        planned = [v for v in pkg.versions if pkg.marked_install or pkg.marked_upgrade
+                   if v.version == pkg.candidate.version] if pkg.candidate is not None else []
+        require(planned, f'Missing distro dependency: {pkg.name}')
+        return planned[0]
 
     def select(pkg):
         if pkg.name in selected:
             return selected[pkg.name]
-        if pkg.is_installed:
-            matches = [v for v in pkg.versions if v.version == pkg.installed.version and v.downloadable]
-            require(matches, f'The required installed version is unavailable in distro archives: '
-                    f'{pkg.name}={pkg.installed.version}. Refresh the base image. Do not perform a broad upgrade.')
-            version = matches[0]
+        if pkg.is_installed and not (pkg.marked_install or pkg.marked_upgrade):
+            version = installed_version(pkg)
         else:
+            require(pkg.candidate is not None, f'Missing distro dependency: {pkg.name}')
             version = pkg.candidate
-            require(version is not None, f'Missing distro dependency: {pkg.name}')
-            current_sites = ('deb.debian.org', 'security.debian.org') if origin == 'Debian' else (
-                'archive.ubuntu.com', 'security.ubuntu.com')
-            require(any(item.archive != 'now' and getattr(item, 'site', None) in current_sites
-                        for item in version.origins),
-                    f'Historical archive cannot supply a new dependency: {pkg.name}')
+            if pkg.is_installed:
+                require(version.version == pkg.installed.version,
+                        f'Resolver would change installed version: {pkg.name}')
+            else:
+                require(from_current_archive(version),
+                        f'Historical archive cannot supply a new dependency: {pkg.name}')
         official_version(version, origin)
-        pkg.candidate = version
         selected[pkg.name] = version
-        pkg.mark_install(auto_fix=True, auto_inst=True, from_user=False)
         return version
 
-    require(all(name in cache for name in roots), 'Missing required distro dependency package')
     queue = [select(cache[name]) for name in roots]
     while queue:
         version = queue.pop()
         for group in version.get_dependencies('Depends', 'PreDepends'):
             targets = [target for dep in group.or_dependencies for target in dep.target_versions]
-            installed = [target for target in targets if target.package.is_installed
-                         and target.version == target.package.installed.version]
-            planned = [target for target in targets if target.package.candidate is not None
-                       and target.version == target.package.candidate.version
-                       and (target.package.marked_install or target.package.marked_upgrade)]
-            candidates = installed or planned or [target for target in targets
-                if target.package.candidate is not None and target.version == target.package.candidate.version]
-            require(candidates, f'Unresolvable required dependency of {version.package.name}')
-            target = candidates[0]
+            chosen = [target for target in targets if target.package.is_installed
+                      and target.version == target.package.installed.version]
+            if not chosen:
+                chosen = [target for target in targets
+                          if (target.package.marked_install or target.package.marked_upgrade)
+                          and target.package.candidate is not None
+                          and target.version == target.package.candidate.version]
+            require(chosen, f'Unresolvable required dependency of {version.package.name}')
+            target = chosen[0]
             if target.package.name not in selected:
                 queue.append(select(target.package))
-    require(not cache.broken_count, 'Broken distro dependency closure')
+
     for pkg in cache.get_changes():
-        require(not pkg.marked_delete and pkg.name in selected, 'Resolver escaped bounded dependency closure')
-        require(not pkg.is_installed or pkg.candidate.version == pkg.installed.version,
-                f'Resolver would change installed version: {pkg.name}')
-    # Auto-install may have changed candidates while expanding other roots.
-    for name, version in selected.items():
-        require(cache[name].candidate.version == version.version, f'Resolver changed exact dependency: {name}')
+        require(not pkg.marked_delete, f'Resolver would remove a package: {pkg.name}')
+        require(pkg.name in selected, 'Resolver escaped bounded dependency closure')
     return selected
 
 
