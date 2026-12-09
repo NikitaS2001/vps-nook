@@ -516,7 +516,7 @@ def closure_fixture():
             self.marked_delete = False
             self.dependencies = []
             version = SimpleNamespace(package=self, version='1.0', downloadable=downloadable,
-                origins=[SimpleNamespace(trusted=True, origin=origin, codename='bookworm', archive='stable', site='deb.debian.org')],
+                origins=[SimpleNamespace(trusted=True, origin=origin, codename='bookworm', archive='stable', site='snapshot.debian.org')],
                 record={'SHA256': 'a' * 64}, get_dependencies=lambda *args: self.dependencies)
             self.versions = [version]
             self.candidate = version
@@ -643,7 +643,13 @@ def test_transaction_local_signedby_config_excludes_host_sourceparts_and_hooks(
         assert f'https://snapshot.ubuntu.com/ubuntu/{owner.UBUNTU_BASE_ARCHIVE[0]}' in sources
         assert preferences == 'Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: -1\n'
     else:
-        assert preferences == '' and 'snapshot.ubuntu.com' not in sources
+        from tests.registry import FRESH_IMAGES
+        assert owner.DEBIAN_BASE_ARCHIVE == ('20261208T000000Z', FRESH_IMAGES['debian'][1])
+        stamp = owner.DEBIAN_BASE_ARCHIVE[0]
+        assert f'https://snapshot.debian.org/archive/debian/{stamp}' in sources
+        assert f'https://snapshot.debian.org/archive/debian-security/{stamp}' in sources
+        assert 'deb.debian.org' not in sources and 'security.debian.org' not in sources
+        assert preferences == ''
 
 
 def test_tool_payload_change_blocks_compile_before_commands(owner, monkeypatch):
@@ -858,6 +864,7 @@ def test_worker_locking_and_installed_reinstall_match_transaction_mode(
     monkeypatch.setattr(owner.Path, 'read_text', lambda path, *args, **kwargs:
                         'ID=debian\n' if str(path) == '/etc/os-release' else original(path, *args, **kwargs))
     monkeypatch.setattr(owner, 'guard', lambda *args, **kwargs: None)
+    monkeypatch.setattr(owner, 'verify_historical_release_scope', lambda *args: None)
     monkeypatch.setattr(owner, 'dependency_roots', lambda kernel: ['dkms', 'gcc', 'make'])
     monkeypatch.setattr(owner, 'dependency_closure', lambda *args: {p.name: p.candidate for p in cache.values()})
     value = {'kernels': {}}
@@ -1191,7 +1198,43 @@ def historical_release_fixture(owner, tmp_path, monkeypatch):
 
 def test_historical_release_scope_does_not_claim_freshness(owner, tmp_path, monkeypatch):
     historical_release_fixture(owner, tmp_path, monkeypatch)
-    owner.verify_historical_release_scope(tmp_path)
+    owner.verify_historical_release_scope(tmp_path, 'ubuntu')
+
+
+def debian_historical_fixture(owner, tmp_path, monkeypatch):
+    directory = tmp_path / 'lists'
+    directory.mkdir()
+    monkeypatch.setattr(owner, 'guard', lambda *args, **kwargs: None)
+    stamp = owner.DEBIAN_BASE_ARCHIVE[0]
+    files = {}
+    for suite in owner.DEBIAN_SUITES:
+        archive = 'debian-security' if suite.endswith('-security') else 'debian'
+        path = directory / f'snapshot.debian.org_archive_{archive}_{stamp}_dists_{suite}_InRelease'
+        path.write_text('-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n'
+                        f'Origin: Debian\nSuite: bookworm\nCodename: bookworm\n'
+                        'Architectures: amd64 arm64\nComponents: main\n'
+                        'Date: Mon, 07 Dec 2026 12:00:00 UTC\n')
+        files[suite] = path
+    return files
+
+
+def test_debian_historical_release_scope_is_declared(owner, tmp_path, monkeypatch):
+    debian_historical_fixture(owner, tmp_path, monkeypatch)
+    owner.verify_historical_release_scope(tmp_path, 'debian')
+
+
+@pytest.mark.parametrize('old,new', [
+    ('Origin: Debian', 'Origin: ThirdParty'),
+    ('Codename: bookworm', 'Codename: trixie'),
+    ('Architectures: amd64 arm64', 'Architectures: arm64'),
+    ('Date: Mon, 07 Dec 2026 12:00:00 UTC', 'Date: Wed, 09 Dec 2026 12:00:00 UTC'),
+])
+def test_debian_historical_scope_fails_closed(owner, tmp_path, monkeypatch, old, new):
+    files = debian_historical_fixture(owner, tmp_path, monkeypatch)
+    path = files['bookworm-security']
+    path.write_text(path.read_text().replace(old, new))
+    with pytest.raises(owner.Refusal):
+        owner.verify_historical_release_scope(tmp_path, 'debian')
 
 
 @pytest.mark.parametrize('old,new', [
@@ -1208,7 +1251,7 @@ def test_historical_release_scope_and_declared_epoch_fail_closed(owner, tmp_path
     path = files['noble-updates']
     path.write_text(path.read_text().replace(old, new))
     with pytest.raises(owner.Refusal):
-        owner.verify_historical_release_scope(tmp_path)
+        owner.verify_historical_release_scope(tmp_path, 'ubuntu')
 
 
 def build_fixture(owner, tmp_path, monkeypatch):

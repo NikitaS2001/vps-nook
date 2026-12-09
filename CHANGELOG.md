@@ -7,6 +7,8 @@ Notable changes are recorded here. The project follows Semantic Versioning.
 - Name the VPN backend owner, commit conventions and the ownership of `AGENTS.md` itself in `AGENTS.md`.
 - Gate pull requests that change owned surfaces without `AGENTS.md`, and verify the instruction-file size ceiling and every repository path it names.
 - Refresh the Debian test image pin to the December 8, 2026 daily build `20261208-2686`, because the previous build could no longer resolve its exact `g++` dependency closure against the signed archive.
+- Resolve the AmneziaWG dependency closure against the declared Debian image epoch (`snapshot.debian.org` and its security archive) instead of the live archive, mirroring the existing Ubuntu base anchor, and let apt resolve the plan while the role keeps authenticating the exact versions.
+
 - Add optional AmneziaWG support through `wg_amnezia_enabled`. Check the host kernel module. Persist it. Select it in wg-easy without a `/lib/modules` mount. Use `awg` for live interface checks.
 - Add installer backend choice and edit field 8. The `NOOK_VPN_BACKEND=wg|awg` input defaults to WG, independently of `services`/`full` routing.
 - Persist the canonical encrypted backend value. Legacy vaults remain WG. Reruns preserve saved vault/password bytes, accept matching backend input, and reject switches.

@@ -39,6 +39,11 @@ DEPENDENCY_STOP_TIMEOUT = 30
 # Historical authenticity anchor, not freshness/patch-status proof. Keep this
 # pairing aligned with the checksum-pinned supported Ubuntu stock image.
 UBUNTU_BASE_ARCHIVE = ('20260926T000000Z', '6a81c37564db9b1ee84e141922625e1d7c5b389b99bb3c572e0243607d5bb4d2')
+# The Debian archive moves faster than the supported stock image, so the whole
+# dependency closure resolves against the declared image epoch. Advancing this
+# pairing is part of the documented image-refresh procedure.
+DEBIAN_BASE_ARCHIVE = ('20261208T000000Z', '8831be1c1c22f03213532e53de87dd5ca7a378d4bea50de6bcc01b6d747716fd')
+DEBIAN_SUITES = ('bookworm', 'bookworm-updates', 'bookworm-security')
 STATE = Path('/var/lib/vps-nook/amneziawg')
 SOURCE = Path('/usr/src') / f'{MODULE}-{DKMS_VERSION}'
 ARCHIVE = STATE / 'source.tar.gz'
@@ -298,8 +303,11 @@ def distro_apt_boundary(directory, os_id):
         (root / name).mkdir(mode=0o700, exist_ok=True)
     (root / 'empty').write_text('')
     if os_id == 'debian':
-        entries = [('https://deb.debian.org/debian', 'bookworm bookworm-updates', 'main'),
-                   ('https://security.debian.org/debian-security', 'bookworm-security', 'main')]
+        stamp = DEBIAN_BASE_ARCHIVE[0]
+        entries = [(f'https://snapshot.debian.org/archive/debian/{stamp}',
+                    'bookworm bookworm-updates', 'main'),
+                   (f'https://snapshot.debian.org/archive/debian-security/{stamp}',
+                    'bookworm-security', 'main')]
     else:
         entries = [('https://archive.ubuntu.com/ubuntu', 'noble noble-updates', 'main universe'),
                    ('https://security.ubuntu.com/ubuntu', 'noble-security', 'main universe'),
@@ -338,17 +346,26 @@ def distro_apt_boundary(directory, os_id):
     return config
 
 
-def verify_historical_release_scope(directory):
-    """After apt signature verification, bind historical indices to the fixed epoch.
+def verify_historical_release_scope(directory, os_id):
+    """Bind the authenticated indices to the declared image epoch.
 
-    No Valid-Until field is not a freshness proof. This explicit historical
-    authenticity anchor never approves a newly installed dependency candidate.
+    No Valid-Until field is not a freshness proof. These explicit historical
+    anchors never approve a dependency outside the declared epoch.
     """
     root = Path(directory) / 'lists'
-    stamp = UBUNTU_BASE_ARCHIVE[0]
+    if os_id == 'debian':
+        stamp = DEBIAN_BASE_ARCHIVE[0]
+    else:
+        stamp = UBUNTU_BASE_ARCHIVE[0]
     anchor = datetime.strptime(stamp, '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
-    for suite in ('noble', 'noble-updates', 'noble-security'):
-        release = root / f'snapshot.ubuntu.com_ubuntu_{stamp}_dists_{suite}_InRelease'
+    for suite in (DEBIAN_SUITES if os_id == 'debian' else ('noble', 'noble-updates', 'noble-security')):
+        if os_id == 'debian':
+            archive = 'debian-security' if suite.endswith('-security') else 'debian'
+            release = root / f'snapshot.debian.org_archive_{archive}_{stamp}_dists_{suite}_InRelease'
+            expected_origin, expected_codename, components = 'Debian', 'bookworm', {'main'}
+        else:
+            release = root / f'snapshot.ubuntu.com_ubuntu_{stamp}_dists_{suite}_InRelease'
+            expected_origin, expected_codename, components = 'Ubuntu', 'noble', {'main', 'universe'}
         guard(release)
         text = release.read_text()
         require(text.startswith('-----BEGIN PGP SIGNED MESSAGE-----'), 'Historical index lacks signed Release')
@@ -357,13 +374,18 @@ def verify_historical_release_scope(directory):
             values = re.findall(rf'^{key}: (.+)$', text, re.M)
             require(len(values) == 1, 'Malformed historical Release identity')
             fields[key] = values[0]
-        require(fields['Origin'] == 'Ubuntu' and fields['Suite'] == suite and fields['Codename'] == 'noble'
+        suite_matches = (fields['Suite'] == suite if os_id == 'ubuntu'
+                         else fields['Suite'] in ('bookworm', 'oldstable', 'stable')
+                         or fields['Suite'].startswith('oldstable-'))
+        require(suite_matches and fields['Origin'] == expected_origin
+                and fields['Codename'] == expected_codename
                 and 'amd64' in fields['Architectures'].split()
-                and {'main', 'universe'} <= set(fields['Components'].split()), 'Historical Release scope differs')
+                and components <= set(fields['Components'].split()), 'Historical Release scope differs')
         date = parsedate_to_datetime(fields['Date'])
         require(date.tzinfo is not None and date <= anchor, 'Historical Release exceeds declared epoch')
-        if suite != 'noble':
-            require((anchor - date).total_seconds() <= 48 * 3600, 'Historical Release is outside declared snapshot epoch')
+        if suite != ('bookworm' if os_id == 'debian' else 'noble'):
+            require((anchor - date).total_seconds() <= 48 * 3600,
+                    'Historical Release is outside declared snapshot epoch')
 
 
 def official_version(version, origin):
@@ -384,7 +406,7 @@ def official_version(version, origin):
 
 def current_archive_sites(origin):
     """Sites allowed to supply a dependency that is not installed yet."""
-    return ('deb.debian.org', 'security.debian.org') if origin == 'Debian' else (
+    return ('snapshot.debian.org',) if origin == 'Debian' else (
         'archive.ubuntu.com', 'security.ubuntu.com')
 
 
@@ -615,8 +637,7 @@ def dependencies_worker(kernel, *, read_only=False, plan_only=False):
         cache = apt.Cache()
         require(cache.update(), 'Failed to authenticate fresh distro indices')
         cache.open()
-        if os_id == 'ubuntu':
-            verify_historical_release_scope(config.parent)
+        verify_historical_release_scope(config.parent, os_id)
         selected = dependency_closure(cache, dependency_roots(kernel), origin)
         if plan_only:
             print(json.dumps(dict(feasible=True, packages=sorted(selected), origin=origin)))
