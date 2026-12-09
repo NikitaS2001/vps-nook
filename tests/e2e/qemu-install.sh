@@ -552,15 +552,15 @@ PY
 }
 
 # Sanitized failure retention: hosted runs otherwise lose the only diagnostic
-# with the private scratch root. Only fixed Ansible markers and the recap are
-# copied, never raw variables or task output.
+# with the private scratch root. Only fixed error markers and the recap are
+# copied, and anything that looks like a credential is dropped.
 retain_failure_tail() {
-    local log="$1" destination="${E2E_ARTIFACT_DIR:-}"
+    local log="$1" destination="${E2E_ARTIFACT_DIR:-}" filtered
     [[ -n ${destination} && -f ${log} ]] || return 0
     install -d -m 0700 "${destination}"
-    grep -E '^(TASK \[|PLAY RECAP|fatal:|failed=|changed=|ok=|unreachable=|localhost +:)' "${log}" |
-        tail -60 >"${destination}/failure-tail.log" 2>/dev/null || true
-    grep -E '^(fatal:|.*msg:)' "${log}" | tail -12 >>"${destination}/failure-tail.log" 2>/dev/null || true
+    filtered="$(grep -aE '^(TASK \[|PLAY RECAP|fatal:|failed=|changed=|ok=|unreachable=|localhost +:|ERROR!|\[ERROR\]|\[WARN\]|\[FAIL\]|E: |Err:|error:|Installing |Downloading |Cannot |Could not |Timeout|timeout)' "${log}" 2>/dev/null |
+        grep -aviE 'password|secret|token|vault_[a-z]|private_key' | tail -60 || true)"
+    printf '%s\n' "${filtered}" >"${destination}/failure-tail.log"
 }
 
 run_compose_deployment() {
