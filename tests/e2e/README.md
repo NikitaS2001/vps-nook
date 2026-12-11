@@ -341,7 +341,7 @@ The harness prepares client tools only after production module installation.
 `pytest -m qemu` runs these cases sequentially, with retained-peer rerun/reboot checks.
 A successful module build alone does not satisfy their packet, DNS, HTTPS or policy assertions.
 
-The Debian pin uses the official December 8, 2026 daily build `20261208-2686`.
+The Debian pin uses the official December 11, 2026 daily build `20261211-2689`.
 The AWG refusal originally attributed to this image was a resolver defect: in
 the same isolated boundary apt resolved `g++` while the role's own walk did not.
 The image pin still advances with the declared dependency epoch, and an earlier

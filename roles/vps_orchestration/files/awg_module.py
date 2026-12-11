@@ -42,7 +42,7 @@ UBUNTU_BASE_ARCHIVE = ('20260926T000000Z', '6a81c37564db9b1ee84e141922625e1d7c5b
 # The Debian archive moves faster than the supported stock image, so the whole
 # dependency closure resolves against the declared image epoch. Advancing this
 # pairing is part of the documented image-refresh procedure.
-DEBIAN_BASE_ARCHIVE = ('20261211T000000Z', '8831be1c1c22f03213532e53de87dd5ca7a378d4bea50de6bcc01b6d747716fd')
+DEBIAN_BASE_ARCHIVE = ('20261211T000000Z', 'ef68a05dfe2a1f4a67a3e91c1902ba4293a57f31b293503bf4f5f075e5293700')
 DEBIAN_SUITES = ('bookworm', 'bookworm-updates', 'bookworm-security')
 STATE = Path('/var/lib/vps-nook/amneziawg')
 SOURCE = Path('/usr/src') / f'{MODULE}-{DKMS_VERSION}'

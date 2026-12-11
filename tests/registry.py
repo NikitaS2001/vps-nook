@@ -48,8 +48,8 @@ VMS = (
 
 # Fresh stock images; hashes verified before the guest starts.
 FRESH_IMAGES = {
-    "debian": ("https://cloud.debian.org/images/cloud/bookworm/daily/20261208-2686/debian-12-genericcloud-amd64-daily-20261208-2686.qcow2",
-               "8831be1c1c22f03213532e53de87dd5ca7a378d4bea50de6bcc01b6d747716fd", "debian", "952"),
+    "debian": ("https://cloud.debian.org/images/cloud/bookworm/daily/20261211-2689/debian-12-genericcloud-amd64-daily-20261211-2689.qcow2",
+               "ef68a05dfe2a1f4a67a3e91c1902ba4293a57f31b293503bf4f5f075e5293700", "debian", "952"),
     "ubuntu": ("https://cloud-images.ubuntu.com/noble/20260926/noble-server-cloudimg-amd64.img",
                "6a81c37564db9b1ee84e141922625e1d7c5b389b99bb3c572e0243607d5bb4d2", "ubuntu", "963"),
 }
