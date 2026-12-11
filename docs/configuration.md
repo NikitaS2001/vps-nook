@@ -75,14 +75,14 @@ already-installed base versions retired from current indices.
 Its negative APT priority and explicit resolver checks prohibit historical-only
 new dependency candidates. New packages require current canonical archive metadata.
 
-Debian uses the same anchor differently: the whole dependency closure resolves
-only against `snapshot.debian.org` and its security archive at the declared
-image epoch, because the Debian archive moves faster than the supported image.
-The two distributions therefore differ: Ubuntu takes new packages from current
-archives and historical ones only for exact installed versions, while Debian
-takes every dependency from the declared epoch. Advancing the epoch is part of
-the image-refresh procedure, and the epoch must be at or after the image build
-timestamp, not midnight of the build date.
+Debian uses the same anchor differently: every dependency resolves against
+`snapshot.debian.org` and its security archive at the declared epoch, because the
+Debian archive moves faster than the supported image. The live Debian archives
+remain configured but pinned to `-1`, so apt never selects them for a new
+package; they only authenticate exact already-installed versions, which includes
+a kernel or headers published after the epoch. Advancing the epoch is part of the
+image-refresh procedure and must keep the pinned security Release inside its
+`Valid-Until` window.
 Build dependencies of a Debian host therefore receive no security revision
 between image refreshes; the deployment gets patches by refreshing the image.
 The Debian snapshot Release files carry `Valid-Until`, so an expired epoch fails

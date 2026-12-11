@@ -42,7 +42,7 @@ UBUNTU_BASE_ARCHIVE = ('20260926T000000Z', '6a81c37564db9b1ee84e141922625e1d7c5b
 # The Debian archive moves faster than the supported stock image, so the whole
 # dependency closure resolves against the declared image epoch. Advancing this
 # pairing is part of the documented image-refresh procedure.
-DEBIAN_BASE_ARCHIVE = ('20261208T000000Z', '8831be1c1c22f03213532e53de87dd5ca7a378d4bea50de6bcc01b6d747716fd')
+DEBIAN_BASE_ARCHIVE = ('20261211T000000Z', '8831be1c1c22f03213532e53de87dd5ca7a378d4bea50de6bcc01b6d747716fd')
 DEBIAN_SUITES = ('bookworm', 'bookworm-updates', 'bookworm-security')
 STATE = Path('/var/lib/vps-nook/amneziawg')
 SOURCE = Path('/usr/src') / f'{MODULE}-{DKMS_VERSION}'
@@ -304,10 +304,16 @@ def distro_apt_boundary(directory, os_id):
     (root / 'empty').write_text('')
     if os_id == 'debian':
         stamp = DEBIAN_BASE_ARCHIVE[0]
+        # The epoch supplies every dependency. The live archives stay readable
+        # only to authenticate exact already-installed versions, which must
+        # include a kernel or headers published after the epoch; they are
+        # pinned below so apt never selects them for a new package.
         entries = [(f'https://snapshot.debian.org/archive/debian/{stamp}',
                     'bookworm bookworm-updates', 'main'),
                    (f'https://snapshot.debian.org/archive/debian-security/{stamp}',
-                    'bookworm-security', 'main')]
+                    'bookworm-security', 'main'),
+                   ('https://deb.debian.org/debian', 'bookworm bookworm-updates', 'main'),
+                   ('https://security.debian.org/debian-security', 'bookworm-security', 'main')]
     else:
         entries = [('https://archive.ubuntu.com/ubuntu', 'noble noble-updates', 'main universe'),
                    ('https://security.ubuntu.com/ubuntu', 'noble-security', 'main universe'),
@@ -321,7 +327,9 @@ def distro_apt_boundary(directory, os_id):
         f'Architectures: amd64\nSigned-By: {keyring}\n' for uri, suites, components in entries))
     preferences = root / 'distro.preferences'
     preferences.write_text('Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: -1\n'
-                           if os_id == 'ubuntu' else '')
+                           if os_id == 'ubuntu' else
+                           'Package: *\nPin: origin "deb.debian.org"\nPin-Priority: -1\n'
+                           'Package: *\nPin: origin "security.debian.org"\nPin-Priority: -1\n')
     settings = {
         'Dir::Etc::main': str(root / 'empty'), 'Dir::Etc::parts': str(root / 'parts'),
         'Dir::Etc::sourcelist': str(root / 'distro.sources'), 'Dir::Etc::sourceparts': str(root / 'parts'),
@@ -394,7 +402,9 @@ def verify_historical_release_scope(directory, os_id):
         date = parsedate_to_datetime(fields['Date'])
         require(date.tzinfo is not None and date <= anchor,
                 f'Historical Release exceeds declared epoch: {suite} date={fields["Date"]} anchor={stamp}')
-        if suite != ('bookworm' if os_id == 'debian' else 'noble'):
+        # Debian pockets can legitimately be older than the epoch instant, so the
+        # freshness window applies only to the Ubuntu derived suites.
+        if os_id == 'ubuntu' and suite != 'noble':
             require((anchor - date).total_seconds() <= 48 * 3600,
                     'Historical Release is outside declared snapshot epoch')
 

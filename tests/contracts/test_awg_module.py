@@ -674,12 +674,15 @@ def test_transaction_local_signedby_config_excludes_host_sourceparts_and_hooks(
         assert preferences == 'Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: -1\n'
     else:
         from tests.registry import FRESH_IMAGES
-        assert owner.DEBIAN_BASE_ARCHIVE == ('20261208T000000Z', FRESH_IMAGES['debian'][1])
+        assert owner.DEBIAN_BASE_ARCHIVE[1] == FRESH_IMAGES['debian'][1]
+        assert owner.DEBIAN_BASE_ARCHIVE[0] == '20261211T000000Z'
         stamp = owner.DEBIAN_BASE_ARCHIVE[0]
         assert f'https://snapshot.debian.org/archive/debian/{stamp}' in sources
         assert f'https://snapshot.debian.org/archive/debian-security/{stamp}' in sources
-        assert 'deb.debian.org' not in sources and 'security.debian.org' not in sources
-        assert preferences == ''
+        assert 'https://deb.debian.org/debian' in sources
+        assert 'https://security.debian.org/debian-security' in sources
+        assert 'Pin: origin "deb.debian.org"\nPin-Priority: -1' in preferences
+        assert 'Pin: origin "security.debian.org"\nPin-Priority: -1' in preferences
 
 
 def test_tool_payload_change_blocks_compile_before_commands(owner, monkeypatch):
@@ -1243,7 +1246,7 @@ def debian_historical_fixture(owner, tmp_path, monkeypatch):
         path.write_text('-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n'
                         f'Origin: Debian\nSuite: bookworm\nCodename: bookworm\n'
                         'Architectures: amd64 arm64\nComponents: main\n'
-                        'Date: Mon, 07 Dec 2026 12:00:00 UTC\n')
+                        'Date: Thu, 10 Dec 2026 12:00:00 UTC\n')
         files[suite] = path
     return files
 
@@ -1272,7 +1275,7 @@ def test_snapshot_debian_names_a_derived_suite_as_its_own_codename(owner, tmp_pa
     ('Origin: Debian', 'Origin: ThirdParty'),
     ('Codename: bookworm', 'Codename: trixie'),
     ('Architectures: amd64 arm64', 'Architectures: arm64'),
-    ('Date: Mon, 07 Dec 2026 12:00:00 UTC', 'Date: Wed, 09 Dec 2026 12:00:00 UTC'),
+    ('Date: Thu, 10 Dec 2026 12:00:00 UTC', 'Date: Sat, 12 Dec 2026 12:00:00 UTC'),
 ])
 def test_debian_historical_scope_fails_closed(owner, tmp_path, monkeypatch, old, new):
     files = debian_historical_fixture(owner, tmp_path, monkeypatch)
