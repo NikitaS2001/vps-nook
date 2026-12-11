@@ -380,9 +380,13 @@ def verify_historical_release_scope(directory, os_id):
         require(suite_matches and fields['Origin'] == expected_origin
                 and fields['Codename'] == expected_codename
                 and 'amd64' in fields['Architectures'].split()
-                and components <= set(fields['Components'].split()), 'Historical Release scope differs')
+                and components <= set(fields['Components'].split()),
+                f"Historical Release scope differs: {suite} origin={fields['Origin']} "
+                f"codename={fields['Codename']} arch={fields['Architectures']} "
+                f"components={fields['Components']}")
         date = parsedate_to_datetime(fields['Date'])
-        require(date.tzinfo is not None and date <= anchor, 'Historical Release exceeds declared epoch')
+        require(date.tzinfo is not None and date <= anchor,
+                f'Historical Release exceeds declared epoch: {suite} date={fields["Date"]} anchor={stamp}')
         if suite != ('bookworm' if os_id == 'debian' else 'noble'):
             require((anchor - date).total_seconds() <= 48 * 3600,
                     'Historical Release is outside declared snapshot epoch')
