@@ -560,6 +560,12 @@ retain_failure_tail() {
     install -d -m 0700 "${destination}"
     filtered="$(grep -aE '^(TASK \[|PLAY RECAP|fatal:|failed=|changed=|ok=|unreachable=|localhost +:|ERROR!|\[ERROR\]|\[WARN\]|\[FAIL\]|E: |Err:|error:|Installing |Downloading |Cannot |Could not |Timeout|timeout)' "${log}" 2>/dev/null |
         grep -aviE 'password|secret|token|vault_[a-z]|private_key' | tail -60 || true)"
+    # The module reports its refusal on stderr, which can carry a line prefix.
+    refused="$(grep -a 'AWG refused' "${log}" 2>/dev/null |
+        grep -aviE 'password|secret|token|vault_[a-z]|private_key' | tail -5 || true)"
+    if [[ -n ${refused} ]]; then
+        filtered="${filtered}${filtered:+$'\n'}${refused}"
+    fi
     printf '%s\n' "${filtered}" >"${destination}/failure-tail.log"
 }
 
