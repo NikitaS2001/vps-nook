@@ -384,7 +384,10 @@ def verify_historical_release_scope(directory, os_id):
         require(suite_matches and fields['Origin'] == expected_origin
                 and codename_matches
                 and 'amd64' in fields['Architectures'].split()
-                and components <= set(fields['Components'].split()),
+                and (components <= set(fields['Components'].split())
+                     if os_id == 'ubuntu' else
+                     any(part.split('/')[-1] == 'main'
+                         for part in fields['Components'].split())),
                 f"Historical Release scope differs: {suite} origin={fields['Origin']} "
                 f"codename={fields['Codename']} arch={fields['Architectures']} "
                 f"components={fields['Components']}")
