@@ -377,8 +377,12 @@ def verify_historical_release_scope(directory, os_id):
         suite_matches = (fields['Suite'] == suite if os_id == 'ubuntu'
                          else fields['Suite'] in ('bookworm', 'oldstable', 'stable')
                          or fields['Suite'].startswith('oldstable-'))
+        # snapshot.debian.org labels the codename of a derived suite by that
+        # suite name (bookworm-updates, bookworm-security), not by the base one.
+        codename_matches = (fields['Codename'] == expected_codename if os_id == 'ubuntu'
+                            else fields['Codename'] in (expected_codename, suite))
         require(suite_matches and fields['Origin'] == expected_origin
-                and fields['Codename'] == expected_codename
+                and codename_matches
                 and 'amd64' in fields['Architectures'].split()
                 and components <= set(fields['Components'].split()),
                 f"Historical Release scope differs: {suite} origin={fields['Origin']} "

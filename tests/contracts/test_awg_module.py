@@ -1223,6 +1223,13 @@ def test_debian_historical_release_scope_is_declared(owner, tmp_path, monkeypatc
     owner.verify_historical_release_scope(tmp_path, 'debian')
 
 
+def test_snapshot_debian_names_a_derived_suite_as_its_own_codename(owner, tmp_path, monkeypatch):
+    files = debian_historical_fixture(owner, tmp_path, monkeypatch)
+    path = files['bookworm-updates']
+    path.write_text(path.read_text().replace('Codename: bookworm', 'Codename: bookworm-updates'))
+    owner.verify_historical_release_scope(tmp_path, 'debian')
+
+
 @pytest.mark.parametrize('old,new', [
     ('Origin: Debian', 'Origin: ThirdParty'),
     ('Codename: bookworm', 'Codename: trixie'),
