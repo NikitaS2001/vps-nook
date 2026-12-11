@@ -458,12 +458,6 @@ def dependency_closure(cache, roots, origin):
                 f'{pkg.name}={pkg.installed.version}. Refresh the base image. Do not perform a broad upgrade.')
         return matches[0]
 
-    def planned_version(pkg):
-        planned = [v for v in pkg.versions if pkg.marked_install or pkg.marked_upgrade
-                   if v.version == pkg.candidate.version] if pkg.candidate is not None else []
-        require(planned, f'Missing distro dependency: {pkg.name}')
-        return planned[0]
-
     def select(pkg):
         if pkg.name in selected:
             return selected[pkg.name]
@@ -502,6 +496,7 @@ def dependency_closure(cache, roots, origin):
             if target.package.name not in selected:
                 queue.append(select(target.package))
 
+    require(not cache.broken_count, 'Broken distro dependency closure')
     for pkg in cache.get_changes():
         require(not pkg.marked_delete, f'Resolver would remove a package: {pkg.name}')
         require(pkg.name in selected, 'Resolver escaped bounded dependency closure')

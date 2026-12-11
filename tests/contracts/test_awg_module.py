@@ -600,6 +600,36 @@ def test_resolver_cannot_install_unrelated_package(owner):
         owner.dependency_closure(cache, ['dkms'], 'Debian')
 
 
+def test_installed_package_marked_for_upgrade_is_refused(owner):
+    cache, _ = closure_fixture()
+    gcc = cache['gcc']
+    newer = gcc.versions[0].__class__(**{})
+    from types import SimpleNamespace
+    upgrade = SimpleNamespace(package=gcc, version='2.0', downloadable=True,
+                             origins=gcc.candidate.origins, record={'SHA256': 'b' * 64},
+                             get_dependencies=lambda *args: [])
+    gcc.versions.append(upgrade)
+    gcc.candidate = upgrade
+    gcc.marked_upgrade = True
+    with pytest.raises(owner.Refusal, match='would change installed version'):
+        owner.dependency_closure(cache, ['dkms'], 'Debian')
+
+
+def test_marked_delete_is_refused(owner):
+    cache, _ = closure_fixture()
+    cache['make'].marked_install = True
+    cache['make'].marked_delete = True
+    with pytest.raises(owner.Refusal, match='would remove a package'):
+        owner.dependency_closure(cache, ['dkms'], 'Debian')
+
+
+def test_selected_version_pins_the_package_candidate(owner):
+    cache, _ = closure_fixture()
+    selected = owner.dependency_closure(cache, ['dkms'], 'Debian')
+    for name, version in selected.items():
+        assert cache[name].candidate is version
+
+
 def test_status_pseudo_origin_is_not_an_archive(owner):
     from types import SimpleNamespace
 
