@@ -479,6 +479,9 @@ def dependency_closure(cache, roots, origin):
                 require(from_current_archive(version),
                         f'Historical archive cannot supply a new dependency: {pkg.name}')
         official_version(version, origin)
+        # Pin the dpkg commit to the version that was authenticated; apt may
+        # otherwise plan a different candidate for the same package.
+        pkg.candidate = version
         selected[pkg.name] = version
         return version
 
