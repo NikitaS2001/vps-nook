@@ -75,6 +75,18 @@ already-installed base versions retired from current indices.
 Its negative APT priority and explicit resolver checks prohibit historical-only
 new dependency candidates. New packages require current canonical archive metadata.
 
+Both distributions now use one model: the declared epoch supplies every
+dependency, and the live archives stay configured but pinned to `-1`, so apt
+never selects them for a new package. They only authenticate the exact version
+of an already-installed package, which is how a kernel or headers published
+after the epoch stay authenticatable. Advancing the epoch is part of the
+image-refresh procedure, and the epoch must stay at or before the image build.
+Build dependencies therefore receive no security revision between refreshes on
+either distribution: the deployment gets patches by refreshing the image.
+The Debian snapshot Release files carry `Valid-Until`, so an expired epoch fails
+closed and requires a new epoch rather than a validity waiver. Ubuntu snapshot
+Release files do not, which is why the epoch is pinned by digest and date.
+
 The snapshot retains Ubuntu archive signatures, TLS and APT validity checks.
 Historical authenticity does not prove freshness or patch status.
 A Release without `Valid-Until` supplies no expiry bound.
