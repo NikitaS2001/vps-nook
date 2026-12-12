@@ -1244,11 +1244,49 @@ def debian_historical_fixture(owner, tmp_path, monkeypatch):
         archive = 'debian-security' if suite.endswith('-security') else 'debian'
         path = directory / f'snapshot.debian.org_archive_{archive}_{stamp}_dists_{suite}_InRelease'
         path.write_text('-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n'
-                        f'Origin: Debian\nSuite: bookworm\nCodename: bookworm\n'
+                        f'Origin: Debian\nSuite: bookworm\nCodename: {suite}\n'
                         'Architectures: amd64 arm64\nComponents: main\n'
                         'Date: Thu, 10 Dec 2026 12:00:00 UTC\n')
         files[suite] = path
     return files
+
+
+def test_base_pocket_served_at_a_derived_path_is_refused(owner, tmp_path, monkeypatch):
+    files = debian_historical_fixture(owner, tmp_path, monkeypatch)
+    path = files['bookworm-updates']
+    path.write_text(path.read_text().replace('Codename: bookworm-updates', 'Codename: bookworm'))
+    with pytest.raises(owner.Refusal, match='Historical Release scope differs'):
+        owner.verify_historical_release_scope(tmp_path, 'debian')
+
+
+def test_installed_version_available_only_from_the_live_archive_is_accepted(owner):
+    cache, _ = closure_fixture()
+    # Only the installed base packages come from the live archive; the new root
+    # must still be supplied by the declared epoch.
+    for name in ('gcc', 'make'):
+        cache[name].candidate.origins[0].site = 'deb.debian.org'
+    result = owner.dependency_closure(cache, ['dkms'], 'Debian')
+    assert result['gcc'].version == cache['gcc'].installed.version
+
+
+def test_new_dependency_available_only_from_the_live_archive_is_refused(owner):
+    cache, _ = closure_fixture()
+    cache['dkms'].candidate.origins[0].site = 'deb.debian.org'
+    with pytest.raises(owner.Refusal, match='cannot supply a new dependency'):
+        owner.dependency_closure(cache, ['dkms'], 'Debian')
+
+
+def test_required_root_missing_from_the_apt_plan_is_refused(owner):
+    cache, _ = closure_fixture()
+    original = cache['dkms'].mark_install
+
+    def unmark(**kwargs):
+        original(**kwargs)
+        cache['dkms'].marked_install = False
+
+    cache['dkms'].mark_install = unmark
+    with pytest.raises(owner.Refusal, match='did not plan a required dependency'):
+        owner.dependency_closure(cache, ['dkms'], 'Debian')
 
 
 def test_debian_historical_release_scope_is_declared(owner, tmp_path, monkeypatch):
@@ -1259,15 +1297,14 @@ def test_debian_historical_release_scope_is_declared(owner, tmp_path, monkeypatc
 def test_security_archive_keeps_its_updates_prefixed_components(owner, tmp_path, monkeypatch):
     files = debian_historical_fixture(owner, tmp_path, monkeypatch)
     path = files['bookworm-security']
-    path.write_text(path.read_text().replace('Codename: bookworm', 'Codename: bookworm-security')
-                    .replace('Components: main', 'Components: updates/main updates/contrib'))
+    path.write_text(path.read_text().replace('Components: main', 'Components: updates/main updates/contrib'))
     owner.verify_historical_release_scope(tmp_path, 'debian')
 
 
 def test_snapshot_debian_names_a_derived_suite_as_its_own_codename(owner, tmp_path, monkeypatch):
     files = debian_historical_fixture(owner, tmp_path, monkeypatch)
     path = files['bookworm-updates']
-    path.write_text(path.read_text().replace('Codename: bookworm', 'Codename: bookworm-updates'))
+    # The fixture already labels each derived pocket with its own codename.
     owner.verify_historical_release_scope(tmp_path, 'debian')
 
 

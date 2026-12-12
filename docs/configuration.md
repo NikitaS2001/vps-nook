@@ -82,7 +82,9 @@ remain configured but pinned to `-1`, so apt never selects them for a new
 package; they only authenticate exact already-installed versions, which includes
 a kernel or headers published after the epoch. Advancing the epoch is part of the
 image-refresh procedure and must keep the pinned security Release inside its
-`Valid-Until` window.
+`Valid-Until` window. That control is never waived: while the current epoch's
+security Release expires on 17 December 2026, the operator must publish a
+refreshed image and epoch before that date; an expired epoch fails closed.
 Build dependencies of a Debian host therefore receive no security revision
 between image refreshes; the deployment gets patches by refreshing the image.
 The Debian snapshot Release files carry `Valid-Until`, so an expired epoch fails

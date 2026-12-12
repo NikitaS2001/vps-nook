@@ -329,6 +329,7 @@ def distro_apt_boundary(directory, os_id):
     preferences.write_text('Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: -1\n'
                            if os_id == 'ubuntu' else
                            'Package: *\nPin: origin "deb.debian.org"\nPin-Priority: -1\n'
+                           '\n'
                            'Package: *\nPin: origin "security.debian.org"\nPin-Priority: -1\n')
     settings = {
         'Dir::Etc::main': str(root / 'empty'), 'Dir::Etc::parts': str(root / 'parts'),
@@ -357,8 +358,10 @@ def distro_apt_boundary(directory, os_id):
 def verify_historical_release_scope(directory, os_id):
     """Bind the authenticated indices to the declared image epoch.
 
-    No Valid-Until field is not a freshness proof. These explicit historical
-    anchors never approve a dependency outside the declared epoch.
+    No Valid-Until field is not a freshness proof. A historical anchor never
+    supplies a new dependency. Debian additionally reads its live archives for
+    the exact version of an already-installed package, which is how a kernel or
+    headers published after the epoch stay authenticatable.
     """
     root = Path(directory) / 'lists'
     if os_id == 'debian':
@@ -388,7 +391,7 @@ def verify_historical_release_scope(directory, os_id):
         # snapshot.debian.org labels the codename of a derived suite by that
         # suite name (bookworm-updates, bookworm-security), not by the base one.
         codename_matches = (fields['Codename'] == expected_codename if os_id == 'ubuntu'
-                            else fields['Codename'] in (expected_codename, suite))
+                            else fields['Codename'] == suite)
         require(suite_matches and fields['Origin'] == expected_origin
                 and codename_matches
                 and 'amd64' in fields['Architectures'].split()
@@ -507,6 +510,11 @@ def dependency_closure(cache, roots, origin):
                 queue.append(select(target.package))
 
     require(not cache.broken_count, 'Broken distro dependency closure')
+    planned = {pkg.name for pkg in cache.get_changes()}
+    for name in roots:
+        if cache[name].is_installed:
+            continue
+        require(name in planned, f'Resolver did not plan a required dependency: {name}')
     for pkg in cache.get_changes():
         require(not pkg.marked_delete, f'Resolver would remove a package: {pkg.name}')
         require(pkg.name in selected, 'Resolver escaped bounded dependency closure')
