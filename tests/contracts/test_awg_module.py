@@ -555,21 +555,21 @@ def test_historical_origin_can_authenticate_only_exact_installed_versions(owner)
         item = pkg.candidate.origins[0]
         item.origin = 'Ubuntu'
         item.codename = 'noble'
-        item.site = 'archive.ubuntu.com' if not pkg.is_installed else 'snapshot.ubuntu.com'
+        item.site = 'snapshot.ubuntu.com' if not pkg.is_installed else 'archive.ubuntu.com'
     result = owner.dependency_closure(cache, ['dkms'], 'Ubuntu')
     assert result['gcc'].version == cache['gcc'].installed.version == '1.0'
     assert result['make'].version == cache['make'].installed.version == '1.0'
     assert not cache['gcc'].marked_upgrade and not cache['make'].marked_upgrade
 
 
-@pytest.mark.parametrize('site', ['snapshot.ubuntu.com', 'foreign.example', None])
+@pytest.mark.parametrize('site', ['archive.ubuntu.com', 'foreign.example', None])
 def test_new_package_requires_current_archive_not_historical_or_unknown_origin(owner, site):
     cache, _ = closure_fixture()
     for pkg in cache.values():
         item = pkg.candidate.origins[0]
         item.origin = 'Ubuntu'
         item.codename = 'noble'
-        item.site = 'archive.ubuntu.com'
+        item.site = 'snapshot.ubuntu.com'
     cache['dkms'].candidate.origins[0].site = site
     with pytest.raises(owner.Refusal, match='cannot supply a new dependency'):
         owner.dependency_closure(cache, ['dkms'], 'Ubuntu')
@@ -671,7 +671,8 @@ def test_transaction_local_signedby_config_excludes_host_sourceparts_and_hooks(
         from tests.registry import FRESH_IMAGES
         assert owner.UBUNTU_BASE_ARCHIVE == ('20260926T000000Z', FRESH_IMAGES['ubuntu'][1])
         assert f'https://snapshot.ubuntu.com/ubuntu/{owner.UBUNTU_BASE_ARCHIVE[0]}' in sources
-        assert preferences == 'Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: -1\n'
+        assert 'Pin: origin "archive.ubuntu.com"\nPin-Priority: -1' in preferences
+        assert 'Pin: origin "security.ubuntu.com"\nPin-Priority: -1' in preferences
     else:
         from tests.registry import FRESH_IMAGES
         assert owner.DEBIAN_BASE_ARCHIVE[1] == FRESH_IMAGES['debian'][1]

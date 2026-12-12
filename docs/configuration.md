@@ -75,20 +75,17 @@ already-installed base versions retired from current indices.
 Its negative APT priority and explicit resolver checks prohibit historical-only
 new dependency candidates. New packages require current canonical archive metadata.
 
-Debian uses the same anchor differently: every dependency resolves against
-`snapshot.debian.org` and its security archive at the declared epoch, because the
-Debian archive moves faster than the supported image. The live Debian archives
-remain configured but pinned to `-1`, so apt never selects them for a new
-package; they only authenticate exact already-installed versions, which includes
-a kernel or headers published after the epoch. Advancing the epoch is part of the
-image-refresh procedure and must keep the pinned security Release inside its
-`Valid-Until` window. That control is never waived: while the current epoch's
-security Release expires on 17 December 2026, the operator must publish a
-refreshed image and epoch before that date; an expired epoch fails closed.
-Build dependencies of a Debian host therefore receive no security revision
-between image refreshes; the deployment gets patches by refreshing the image.
+Both distributions now use one model: the declared epoch supplies every
+dependency, and the live archives stay configured but pinned to `-1`, so apt
+never selects them for a new package. They only authenticate the exact version
+of an already-installed package, which is how a kernel or headers published
+after the epoch stay authenticatable. Advancing the epoch is part of the
+image-refresh procedure, and the epoch must stay at or before the image build.
+Build dependencies therefore receive no security revision between refreshes on
+either distribution: the deployment gets patches by refreshing the image.
 The Debian snapshot Release files carry `Valid-Until`, so an expired epoch fails
-closed and requires a new epoch rather than a validity waiver.
+closed and requires a new epoch rather than a validity waiver. Ubuntu snapshot
+Release files do not, which is why the epoch is pinned by digest and date.
 
 The snapshot retains Ubuntu archive signatures, TLS and APT validity checks.
 Historical authenticity does not prove freshness or patch status.

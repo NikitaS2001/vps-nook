@@ -326,11 +326,13 @@ def distro_apt_boundary(directory, os_id):
         f'Types: deb\nURIs: {uri}\nSuites: {suites}\nComponents: {components}\n'
         f'Architectures: amd64\nSigned-By: {keyring}\n' for uri, suites, components in entries))
     preferences = root / 'distro.preferences'
-    preferences.write_text('Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: -1\n'
-                           if os_id == 'ubuntu' else
-                           'Package: *\nPin: origin "deb.debian.org"\nPin-Priority: -1\n'
-                           '\n'
-                           'Package: *\nPin: origin "security.debian.org"\nPin-Priority: -1\n')
+    # The declared epoch supplies every dependency on both distributions. The
+    # live archives stay readable but pinned negative, so they only authenticate
+    # the exact version of an already-installed package.
+    live = (('archive.ubuntu.com', 'security.ubuntu.com') if os_id == 'ubuntu'
+            else ('deb.debian.org', 'security.debian.org'))
+    preferences.write_text('\n'.join(
+        f'Package: *\nPin: origin "{host}"\nPin-Priority: -1\n' for host in live))
     settings = {
         'Dir::Etc::main': str(root / 'empty'), 'Dir::Etc::parts': str(root / 'parts'),
         'Dir::Etc::sourcelist': str(root / 'distro.sources'), 'Dir::Etc::sourceparts': str(root / 'parts'),
@@ -430,8 +432,7 @@ def official_version(version, origin):
 
 def current_archive_sites(origin):
     """Sites allowed to supply a dependency that is not installed yet."""
-    return ('snapshot.debian.org',) if origin == 'Debian' else (
-        'archive.ubuntu.com', 'security.ubuntu.com')
+    return ('snapshot.debian.org',) if origin == 'Debian' else ('snapshot.ubuntu.com',)
 
 
 def from_current_archive(target):
