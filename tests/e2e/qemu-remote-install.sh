@@ -392,6 +392,23 @@ all:
 EOF
 }
 
+write_admin_inventory() {
+    cat >"${ROOT_DIR}/inventory/hosts.yml" <<EOF
+---
+all:
+  children:
+    vps:
+      hosts:
+        vps01:
+          ansible_host: 127.0.0.1
+          ansible_port: ${QEMU_ADMIN_PORT}
+          ansible_user: sysadmin
+          ansible_ssh_private_key_file: ${TMP_DIR}/id_ed25519
+          ansible_ssh_common_args: "-F none -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${TMP_DIR}/known_hosts -o GlobalKnownHostsFile=/dev/null"
+          ansible_python_interpreter: /usr/bin/python3
+EOF
+}
+
 run_tagged_cleanup() {
     local output_file="$1"
     ANSIBLE_HOST_KEY_CHECKING=True \
@@ -665,29 +682,31 @@ PY
         fail "could not read the loaded AWG module after the reboot"
     [[ "${controller_module}" == "3.0.20260805" ]] || \
         fail "controller guest loaded an unexpected AWG module: ${controller_module}"
-    run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-        "sudo docker exec wg-easy $(vpn_executable) show wg0" >/dev/null || \
-        fail "controller guest AWG interface is unusable on the target kernel"
+    probe_ready=false
+    for _ in {1..36}; do
+        if { printf '%s\n' 'set -euo pipefail'
+             declare -f await_container_health
+             cat <<GUEST
+for cmd in docker curl jq; do
+    command -v "\$cmd" >/dev/null || { echo "Missing readiness tool: \$cmd" >&2; exit 1; }
+done
+until docker exec wg-easy $(vpn_executable) show wg0 >/dev/null 2>&1; do sleep 2; done
+await_container_health true
+GUEST
+           } | run_remote_stdin "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+               "${TMP_DIR}/id_ed25519" 'sudo -n timeout --kill-after=5s 180s bash -se'; then
+            probe_ready=true
+            break
+        fi
+        sleep 5
+    done
+    [[ ${probe_ready} == true ]] || \
+        fail "post-reboot AWG interface or container readiness probe failed"
     controller_sshd="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
         "${TMP_DIR}/id_ed25519" 'sudo sha256sum /etc/ssh/sshd_config' | awk '{print $1}')" || \
         fail "could not read the administrator SSH configuration after the reboot"
     [[ "${controller_sshd}" == "${sshd_before}" ]] || \
         fail "controller administrator SSH identity changed across the kernel update"
-    # A reboot starts the stack from scratch: wait for container health instead
-    # of reading a transient "starting" status as a failure.
-    stack_ready=false
-    for _ in {1..36}; do
-        if run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
-            'sudo docker inspect wg-easy adguard caddy | jq -e "length == 3 and all(.[];
-                .State.Running == true and ((.Name == \"/wg-easy\" and (.State.Health == null
-                or .State.Health.Status == \"healthy\")) or (.Name != \"/wg-easy\"
-                and .State.Health.Status == \"healthy\")))" >/dev/null' 2>/dev/null; then
-            stack_ready=true
-            break
-        fi
-        sleep 5
-    done
-    [[ ${stack_ready} == true ]] || fail "stack did not become healthy after the kernel reboot"
     verify_deployment "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
 
     # The first controller pass after the update may stamp the receipt; the
@@ -699,24 +718,24 @@ PY
         tail -40 "${log}" >&2
     }
     # The earlier full playbook already cut SSH over to the hardened port, so the
-    # controller passes must use the post-cutover inventory, not the direct one.
-    write_cleanup_inventory
-    record_authenticated_guest_host_key "127.0.0.1" "${QEMU_CLEANUP_PORT}"
+    # controller passes run against the administrator endpoint. The cleanup port
+    # would make the role add and remove a temporary UFW rule on every pass.
+    write_admin_inventory
     echo "[E2E] Running the first controller pass after the update..."
-    if ! run_playbook "${kernel_artifacts}/controller-after-upgrade-1.log" "${ROOT_DIR}/site.yml"; then
-        controller_play_log "${kernel_artifacts}/controller-after-upgrade-1.log"
+    if ! run_playbook "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-1.log" "${ROOT_DIR}/site.yml"; then
+        controller_play_log "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-1.log"
         fail "first controller pass after the kernel update failed"
     fi
-    grep -Eq '^localhost +: ok=[0-9]+ +changed=[0-9]+ +unreachable=0 +failed=0' \
-        "${kernel_artifacts}/controller-after-upgrade-1.log" || \
+    grep -Eq '^vps01 +: ok=[0-9]+ +changed=[0-9]+ +unreachable=0 +failed=0' \
+        "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-1.log" || \
         fail "first controller pass recap is not clean"
     echo "[E2E] Running the no-change controller rerun..."
-    if ! run_playbook "${kernel_artifacts}/controller-after-upgrade-2.log" "${ROOT_DIR}/site.yml"; then
-        controller_play_log "${kernel_artifacts}/controller-after-upgrade-2.log"
+    if ! run_playbook "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-2.log" "${ROOT_DIR}/site.yml"; then
+        controller_play_log "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-2.log"
         fail "no-change controller rerun failed"
     fi
-    grep -Eq '^localhost +: ok=[0-9]+ +changed=0 +unreachable=0 +failed=0' \
-        "${kernel_artifacts}/controller-after-upgrade-2.log" || \
+    grep -Eq '^vps01 +: ok=[0-9]+ +changed=0 +unreachable=0 +failed=0' \
+        "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-2.log" || \
         fail "controller rerun after the kernel update was not a no-change run"
     echo 'controller.kernel_update=PASS' | tee -a "${kernel_predicates}"
     echo 'controller.no_change_rerun=PASS' | tee -a "${kernel_predicates}"
