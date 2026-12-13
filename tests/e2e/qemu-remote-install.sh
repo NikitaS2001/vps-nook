@@ -673,6 +673,21 @@ PY
         fail "could not read the administrator SSH configuration after the reboot"
     [[ "${controller_sshd}" == "${sshd_before}" ]] || \
         fail "controller administrator SSH identity changed across the kernel update"
+    # A reboot starts the stack from scratch: wait for container health instead
+    # of reading a transient "starting" status as a failure.
+    stack_ready=false
+    for _ in {1..36}; do
+        if run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519" \
+            'sudo docker inspect wg-easy adguard caddy | jq -e "length == 3 and all(.[];
+                .State.Running == true and ((.Name == \"/wg-easy\" and (.State.Health == null
+                or .State.Health.Status == \"healthy\")) or (.Name != \"/wg-easy\"
+                and .State.Health.Status == \"healthy\")))" >/dev/null' 2>/dev/null; then
+            stack_ready=true
+            break
+        fi
+        sleep 5
+    done
+    [[ ${stack_ready} == true ]] || fail "stack did not become healthy after the kernel reboot"
     verify_deployment "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
 
     # The first controller pass after the update may stamp the receipt; the
