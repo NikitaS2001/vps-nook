@@ -558,7 +558,7 @@ retain_failure_tail() {
     local log="$1" destination="${E2E_ARTIFACT_DIR:-}" filtered
     [[ -n ${destination} && -f ${log} ]] || return 0
     install -d -m 0700 "${destination}"
-    filtered="$(grep -aE '^(TASK \[|PLAY RECAP|fatal:|failed=|changed=|ok=|unreachable=|localhost +:|ERROR!|\[ERROR\]|\[WARN\]|\[FAIL\]|E: |Err:|error:|Installing |Downloading |Cannot |Could not |Timeout|timeout)' "${log}" 2>/dev/null |
+    filtered="$(grep -aE '^(TASK \[|PLAY RECAP|fatal:|failed=|changed=|ok=|unreachable=|localhost +:|ERROR!|\[ERROR\]|\[WARN\]|\[FAIL\]|E: |Err:|error:|Installing |Downloading |Cannot |Could not |Timeout|timeout|AWG refused|infeasible|Feasibility|feasibility)' "${log}" 2>/dev/null |
         grep -aviE 'password|secret|token|vault_[a-z]|private_key' | tail -60 || true)"
     # The module reports its refusal on stderr, which can carry a line prefix.
     refused="$(grep -a 'AWG refused' "${log}" 2>/dev/null |
