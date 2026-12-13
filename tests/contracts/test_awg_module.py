@@ -516,7 +516,7 @@ def closure_fixture():
             self.marked_delete = False
             self.dependencies = []
             version = SimpleNamespace(package=self, version='1.0', downloadable=downloadable,
-                origins=[SimpleNamespace(trusted=True, origin=origin, codename='bookworm', archive='stable', site='deb.debian.org')],
+                origins=[SimpleNamespace(trusted=True, origin=origin, codename='bookworm', archive='stable', site='snapshot.debian.org')],
                 record={'SHA256': 'a' * 64}, get_dependencies=lambda *args: self.dependencies)
             self.versions = [version]
             self.candidate = version
@@ -555,21 +555,21 @@ def test_historical_origin_can_authenticate_only_exact_installed_versions(owner)
         item = pkg.candidate.origins[0]
         item.origin = 'Ubuntu'
         item.codename = 'noble'
-        item.site = 'archive.ubuntu.com' if not pkg.is_installed else 'snapshot.ubuntu.com'
+        item.site = 'snapshot.ubuntu.com' if not pkg.is_installed else 'archive.ubuntu.com'
     result = owner.dependency_closure(cache, ['dkms'], 'Ubuntu')
     assert result['gcc'].version == cache['gcc'].installed.version == '1.0'
     assert result['make'].version == cache['make'].installed.version == '1.0'
     assert not cache['gcc'].marked_upgrade and not cache['make'].marked_upgrade
 
 
-@pytest.mark.parametrize('site', ['snapshot.ubuntu.com', 'foreign.example', None])
+@pytest.mark.parametrize('site', ['archive.ubuntu.com', 'foreign.example', None])
 def test_new_package_requires_current_archive_not_historical_or_unknown_origin(owner, site):
     cache, _ = closure_fixture()
     for pkg in cache.values():
         item = pkg.candidate.origins[0]
         item.origin = 'Ubuntu'
         item.codename = 'noble'
-        item.site = 'archive.ubuntu.com'
+        item.site = 'snapshot.ubuntu.com'
     cache['dkms'].candidate.origins[0].site = site
     with pytest.raises(owner.Refusal, match='cannot supply a new dependency'):
         owner.dependency_closure(cache, ['dkms'], 'Ubuntu')
@@ -598,6 +598,36 @@ def test_resolver_cannot_install_unrelated_package(owner):
     cache['unrelated'].marked_install = True
     with pytest.raises(owner.Refusal, match='escaped bounded dependency closure'):
         owner.dependency_closure(cache, ['dkms'], 'Debian')
+
+
+def test_installed_package_marked_for_upgrade_is_refused(owner):
+    cache, _ = closure_fixture()
+    gcc = cache['gcc']
+    newer = gcc.versions[0].__class__(**{})
+    from types import SimpleNamespace
+    upgrade = SimpleNamespace(package=gcc, version='2.0', downloadable=True,
+                             origins=gcc.candidate.origins, record={'SHA256': 'b' * 64},
+                             get_dependencies=lambda *args: [])
+    gcc.versions.append(upgrade)
+    gcc.candidate = upgrade
+    gcc.marked_upgrade = True
+    with pytest.raises(owner.Refusal, match='would change installed version'):
+        owner.dependency_closure(cache, ['dkms'], 'Debian')
+
+
+def test_marked_delete_is_refused(owner):
+    cache, _ = closure_fixture()
+    cache['make'].marked_install = True
+    cache['make'].marked_delete = True
+    with pytest.raises(owner.Refusal, match='would remove a package'):
+        owner.dependency_closure(cache, ['dkms'], 'Debian')
+
+
+def test_selected_version_pins_the_package_candidate(owner):
+    cache, _ = closure_fixture()
+    selected = owner.dependency_closure(cache, ['dkms'], 'Debian')
+    for name, version in selected.items():
+        assert cache[name].candidate is version
 
 
 def test_status_pseudo_origin_is_not_an_archive(owner):
@@ -641,9 +671,19 @@ def test_transaction_local_signedby_config_excludes_host_sourceparts_and_hooks(
         from tests.registry import FRESH_IMAGES
         assert owner.UBUNTU_BASE_ARCHIVE == ('20260926T000000Z', FRESH_IMAGES['ubuntu'][1])
         assert f'https://snapshot.ubuntu.com/ubuntu/{owner.UBUNTU_BASE_ARCHIVE[0]}' in sources
-        assert preferences == 'Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: -1\n'
+        assert 'Pin: origin "archive.ubuntu.com"\nPin-Priority: -1' in preferences
+        assert 'Pin: origin "security.ubuntu.com"\nPin-Priority: -1' in preferences
     else:
-        assert preferences == '' and 'snapshot.ubuntu.com' not in sources
+        from tests.registry import FRESH_IMAGES
+        assert owner.DEBIAN_BASE_ARCHIVE[1] == FRESH_IMAGES['debian'][1]
+        assert owner.DEBIAN_BASE_ARCHIVE[0] == '20261211T000000Z'
+        stamp = owner.DEBIAN_BASE_ARCHIVE[0]
+        assert f'https://snapshot.debian.org/archive/debian/{stamp}' in sources
+        assert f'https://snapshot.debian.org/archive/debian-security/{stamp}' in sources
+        assert 'https://deb.debian.org/debian' in sources
+        assert 'https://security.debian.org/debian-security' in sources
+        assert 'Pin: origin "deb.debian.org"\nPin-Priority: -1' in preferences
+        assert 'Pin: origin "security.debian.org"\nPin-Priority: -1' in preferences
 
 
 def test_tool_payload_change_blocks_compile_before_commands(owner, monkeypatch):
@@ -858,6 +898,7 @@ def test_worker_locking_and_installed_reinstall_match_transaction_mode(
     monkeypatch.setattr(owner.Path, 'read_text', lambda path, *args, **kwargs:
                         'ID=debian\n' if str(path) == '/etc/os-release' else original(path, *args, **kwargs))
     monkeypatch.setattr(owner, 'guard', lambda *args, **kwargs: None)
+    monkeypatch.setattr(owner, 'verify_historical_release_scope', lambda *args: None)
     monkeypatch.setattr(owner, 'dependency_roots', lambda kernel: ['dkms', 'gcc', 'make'])
     monkeypatch.setattr(owner, 'dependency_closure', lambda *args: {p.name: p.candidate for p in cache.values()})
     value = {'kernels': {}}
@@ -1191,7 +1232,95 @@ def historical_release_fixture(owner, tmp_path, monkeypatch):
 
 def test_historical_release_scope_does_not_claim_freshness(owner, tmp_path, monkeypatch):
     historical_release_fixture(owner, tmp_path, monkeypatch)
-    owner.verify_historical_release_scope(tmp_path)
+    owner.verify_historical_release_scope(tmp_path, 'ubuntu')
+
+
+def debian_historical_fixture(owner, tmp_path, monkeypatch):
+    directory = tmp_path / 'lists'
+    directory.mkdir()
+    monkeypatch.setattr(owner, 'guard', lambda *args, **kwargs: None)
+    stamp = owner.DEBIAN_BASE_ARCHIVE[0]
+    files = {}
+    for suite in owner.DEBIAN_SUITES:
+        archive = 'debian-security' if suite.endswith('-security') else 'debian'
+        path = directory / f'snapshot.debian.org_archive_{archive}_{stamp}_dists_{suite}_InRelease'
+        path.write_text('-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\n'
+                        f'Origin: Debian\nSuite: bookworm\nCodename: {suite}\n'
+                        'Architectures: amd64 arm64\nComponents: main\n'
+                        'Date: Thu, 10 Dec 2026 12:00:00 UTC\n')
+        files[suite] = path
+    return files
+
+
+def test_base_pocket_served_at_a_derived_path_is_refused(owner, tmp_path, monkeypatch):
+    files = debian_historical_fixture(owner, tmp_path, monkeypatch)
+    path = files['bookworm-updates']
+    path.write_text(path.read_text().replace('Codename: bookworm-updates', 'Codename: bookworm'))
+    with pytest.raises(owner.Refusal, match='Historical Release scope differs'):
+        owner.verify_historical_release_scope(tmp_path, 'debian')
+
+
+def test_installed_version_available_only_from_the_live_archive_is_accepted(owner):
+    cache, _ = closure_fixture()
+    # Only the installed base packages come from the live archive; the new root
+    # must still be supplied by the declared epoch.
+    for name in ('gcc', 'make'):
+        cache[name].candidate.origins[0].site = 'deb.debian.org'
+    result = owner.dependency_closure(cache, ['dkms'], 'Debian')
+    assert result['gcc'].version == cache['gcc'].installed.version
+
+
+def test_new_dependency_available_only_from_the_live_archive_is_refused(owner):
+    cache, _ = closure_fixture()
+    cache['dkms'].candidate.origins[0].site = 'deb.debian.org'
+    with pytest.raises(owner.Refusal, match='cannot supply a new dependency'):
+        owner.dependency_closure(cache, ['dkms'], 'Debian')
+
+
+def test_required_root_missing_from_the_apt_plan_is_refused(owner):
+    cache, _ = closure_fixture()
+    original = cache['dkms'].mark_install
+
+    def unmark(**kwargs):
+        original(**kwargs)
+        cache['dkms'].marked_install = False
+
+    cache['dkms'].mark_install = unmark
+    with pytest.raises(owner.Refusal, match='did not plan a required dependency'):
+        owner.dependency_closure(cache, ['dkms'], 'Debian')
+
+
+def test_debian_historical_release_scope_is_declared(owner, tmp_path, monkeypatch):
+    debian_historical_fixture(owner, tmp_path, monkeypatch)
+    owner.verify_historical_release_scope(tmp_path, 'debian')
+
+
+def test_security_archive_keeps_its_updates_prefixed_components(owner, tmp_path, monkeypatch):
+    files = debian_historical_fixture(owner, tmp_path, monkeypatch)
+    path = files['bookworm-security']
+    path.write_text(path.read_text().replace('Components: main', 'Components: updates/main updates/contrib'))
+    owner.verify_historical_release_scope(tmp_path, 'debian')
+
+
+def test_snapshot_debian_names_a_derived_suite_as_its_own_codename(owner, tmp_path, monkeypatch):
+    files = debian_historical_fixture(owner, tmp_path, monkeypatch)
+    path = files['bookworm-updates']
+    # The fixture already labels each derived pocket with its own codename.
+    owner.verify_historical_release_scope(tmp_path, 'debian')
+
+
+@pytest.mark.parametrize('old,new', [
+    ('Origin: Debian', 'Origin: ThirdParty'),
+    ('Codename: bookworm', 'Codename: trixie'),
+    ('Architectures: amd64 arm64', 'Architectures: arm64'),
+    ('Date: Thu, 10 Dec 2026 12:00:00 UTC', 'Date: Sat, 12 Dec 2026 12:00:00 UTC'),
+])
+def test_debian_historical_scope_fails_closed(owner, tmp_path, monkeypatch, old, new):
+    files = debian_historical_fixture(owner, tmp_path, monkeypatch)
+    path = files['bookworm-security']
+    path.write_text(path.read_text().replace(old, new))
+    with pytest.raises(owner.Refusal):
+        owner.verify_historical_release_scope(tmp_path, 'debian')
 
 
 @pytest.mark.parametrize('old,new', [
@@ -1208,7 +1337,7 @@ def test_historical_release_scope_and_declared_epoch_fail_closed(owner, tmp_path
     path = files['noble-updates']
     path.write_text(path.read_text().replace(old, new))
     with pytest.raises(owner.Refusal):
-        owner.verify_historical_release_scope(tmp_path)
+        owner.verify_historical_release_scope(tmp_path, 'ubuntu')
 
 
 def build_fixture(owner, tmp_path, monkeypatch):

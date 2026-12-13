@@ -39,6 +39,11 @@ DEPENDENCY_STOP_TIMEOUT = 30
 # Historical authenticity anchor, not freshness/patch-status proof. Keep this
 # pairing aligned with the checksum-pinned supported Ubuntu stock image.
 UBUNTU_BASE_ARCHIVE = ('20260926T000000Z', '6a81c37564db9b1ee84e141922625e1d7c5b389b99bb3c572e0243607d5bb4d2')
+# The Debian archive moves faster than the supported stock image, so the whole
+# dependency closure resolves against the declared image epoch. Advancing this
+# pairing is part of the documented image-refresh procedure.
+DEBIAN_BASE_ARCHIVE = ('20261211T000000Z', 'ef68a05dfe2a1f4a67a3e91c1902ba4293a57f31b293503bf4f5f075e5293700')
+DEBIAN_SUITES = ('bookworm', 'bookworm-updates', 'bookworm-security')
 STATE = Path('/var/lib/vps-nook/amneziawg')
 SOURCE = Path('/usr/src') / f'{MODULE}-{DKMS_VERSION}'
 ARCHIVE = STATE / 'source.tar.gz'
@@ -298,7 +303,16 @@ def distro_apt_boundary(directory, os_id):
         (root / name).mkdir(mode=0o700, exist_ok=True)
     (root / 'empty').write_text('')
     if os_id == 'debian':
-        entries = [('https://deb.debian.org/debian', 'bookworm bookworm-updates', 'main'),
+        stamp = DEBIAN_BASE_ARCHIVE[0]
+        # The epoch supplies every dependency. The live archives stay readable
+        # only to authenticate exact already-installed versions, which must
+        # include a kernel or headers published after the epoch; they are
+        # pinned below so apt never selects them for a new package.
+        entries = [(f'https://snapshot.debian.org/archive/debian/{stamp}',
+                    'bookworm bookworm-updates', 'main'),
+                   (f'https://snapshot.debian.org/archive/debian-security/{stamp}',
+                    'bookworm-security', 'main'),
+                   ('https://deb.debian.org/debian', 'bookworm bookworm-updates', 'main'),
                    ('https://security.debian.org/debian-security', 'bookworm-security', 'main')]
     else:
         entries = [('https://archive.ubuntu.com/ubuntu', 'noble noble-updates', 'main universe'),
@@ -312,8 +326,13 @@ def distro_apt_boundary(directory, os_id):
         f'Types: deb\nURIs: {uri}\nSuites: {suites}\nComponents: {components}\n'
         f'Architectures: amd64\nSigned-By: {keyring}\n' for uri, suites, components in entries))
     preferences = root / 'distro.preferences'
-    preferences.write_text('Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: -1\n'
-                           if os_id == 'ubuntu' else '')
+    # The declared epoch supplies every dependency on both distributions. The
+    # live archives stay readable but pinned negative, so they only authenticate
+    # the exact version of an already-installed package.
+    live = (('archive.ubuntu.com', 'security.ubuntu.com') if os_id == 'ubuntu'
+            else ('deb.debian.org', 'security.debian.org'))
+    preferences.write_text('\n'.join(
+        f'Package: *\nPin: origin "{host}"\nPin-Priority: -1\n' for host in live))
     settings = {
         'Dir::Etc::main': str(root / 'empty'), 'Dir::Etc::parts': str(root / 'parts'),
         'Dir::Etc::sourcelist': str(root / 'distro.sources'), 'Dir::Etc::sourceparts': str(root / 'parts'),
@@ -338,17 +357,28 @@ def distro_apt_boundary(directory, os_id):
     return config
 
 
-def verify_historical_release_scope(directory):
-    """After apt signature verification, bind historical indices to the fixed epoch.
+def verify_historical_release_scope(directory, os_id):
+    """Bind the authenticated indices to the declared image epoch.
 
-    No Valid-Until field is not a freshness proof. This explicit historical
-    authenticity anchor never approves a newly installed dependency candidate.
+    No Valid-Until field is not a freshness proof. A historical anchor never
+    supplies a new dependency. Debian additionally reads its live archives for
+    the exact version of an already-installed package, which is how a kernel or
+    headers published after the epoch stay authenticatable.
     """
     root = Path(directory) / 'lists'
-    stamp = UBUNTU_BASE_ARCHIVE[0]
+    if os_id == 'debian':
+        stamp = DEBIAN_BASE_ARCHIVE[0]
+    else:
+        stamp = UBUNTU_BASE_ARCHIVE[0]
     anchor = datetime.strptime(stamp, '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)
-    for suite in ('noble', 'noble-updates', 'noble-security'):
-        release = root / f'snapshot.ubuntu.com_ubuntu_{stamp}_dists_{suite}_InRelease'
+    for suite in (DEBIAN_SUITES if os_id == 'debian' else ('noble', 'noble-updates', 'noble-security')):
+        if os_id == 'debian':
+            archive = 'debian-security' if suite.endswith('-security') else 'debian'
+            release = root / f'snapshot.debian.org_archive_{archive}_{stamp}_dists_{suite}_InRelease'
+            expected_origin, expected_codename, components = 'Debian', 'bookworm', {'main'}
+        else:
+            release = root / f'snapshot.ubuntu.com_ubuntu_{stamp}_dists_{suite}_InRelease'
+            expected_origin, expected_codename, components = 'Ubuntu', 'noble', {'main', 'universe'}
         guard(release)
         text = release.read_text()
         require(text.startswith('-----BEGIN PGP SIGNED MESSAGE-----'), 'Historical index lacks signed Release')
@@ -357,13 +387,31 @@ def verify_historical_release_scope(directory):
             values = re.findall(rf'^{key}: (.+)$', text, re.M)
             require(len(values) == 1, 'Malformed historical Release identity')
             fields[key] = values[0]
-        require(fields['Origin'] == 'Ubuntu' and fields['Suite'] == suite and fields['Codename'] == 'noble'
+        suite_matches = (fields['Suite'] == suite if os_id == 'ubuntu'
+                         else fields['Suite'] in ('bookworm', 'oldstable', 'stable')
+                         or fields['Suite'].startswith('oldstable-'))
+        # snapshot.debian.org labels the codename of a derived suite by that
+        # suite name (bookworm-updates, bookworm-security), not by the base one.
+        codename_matches = (fields['Codename'] == expected_codename if os_id == 'ubuntu'
+                            else fields['Codename'] == suite)
+        require(suite_matches and fields['Origin'] == expected_origin
+                and codename_matches
                 and 'amd64' in fields['Architectures'].split()
-                and {'main', 'universe'} <= set(fields['Components'].split()), 'Historical Release scope differs')
+                and (components <= set(fields['Components'].split())
+                     if os_id == 'ubuntu' else
+                     any(part.split('/')[-1] == 'main'
+                         for part in fields['Components'].split())),
+                f"Historical Release scope differs: {suite} origin={fields['Origin']} "
+                f"codename={fields['Codename']} arch={fields['Architectures']} "
+                f"components={fields['Components']}")
         date = parsedate_to_datetime(fields['Date'])
-        require(date.tzinfo is not None and date <= anchor, 'Historical Release exceeds declared epoch')
-        if suite != 'noble':
-            require((anchor - date).total_seconds() <= 48 * 3600, 'Historical Release is outside declared snapshot epoch')
+        require(date.tzinfo is not None and date <= anchor,
+                f'Historical Release exceeds declared epoch: {suite} date={fields["Date"]} anchor={stamp}')
+        # Debian pockets can legitimately be older than the epoch instant, so the
+        # freshness window applies only to the Ubuntu derived suites.
+        if os_id == 'ubuntu' and suite != 'noble':
+            require((anchor - date).total_seconds() <= 48 * 3600,
+                    'Historical Release is outside declared snapshot epoch')
 
 
 def official_version(version, origin):
@@ -382,64 +430,95 @@ def official_version(version, origin):
     return digest
 
 
-def dependency_closure(cache, roots, origin):
-    """Resolve all Depends/PreDepends, including satisfied installed alternatives.
+def current_archive_sites(origin):
+    """Sites allowed to supply a dependency that is not installed yet."""
+    return ('snapshot.debian.org',) if origin == 'Debian' else ('snapshot.ubuntu.com',)
 
-    Installed versions must exist verbatim in signed current archives or the
-    declared historical Ubuntu base anchor. New dependencies use current
-    archives only; no silent downgrade, toolchain upgrade or provenance waiver.
-    Essential packages supply implicit shell/core utilities required by dpkg/DKMS.
+
+def from_current_archive(target):
+    """True when the target version comes from a signed current archive index."""
+    return target.downloadable and any(
+        item.archive != 'now' and getattr(item, 'site', None) in current_archive_sites(
+            'Debian' if item.origin == 'Debian' else 'Ubuntu') for item in target.origins)
+
+
+def dependency_closure(cache, roots, origin):
+    """Resolve all Depends/PreDepends for the bounded dependency roots.
+
+    Apt resolves the plan; this function only selects the exact versions to
+    authenticate and verify. Reimplementing dependency resolution made the
+    result depend on depcache state that marking mutates, which refused
+    satisfiable closures. Installed versions must exist verbatim in signed
+    archives, new dependencies come from current archives only, and no silent
+    downgrade or broad upgrade is accepted.
     """
     roots = list(roots) + [pkg.name for pkg in cache if pkg.essential and pkg.is_installed]
+    require(all(name in cache for name in roots), 'Missing required distro dependency package')
+    for name in roots:
+        pkg = cache[name]
+        if pkg.is_installed:
+            continue
+        require(pkg.candidate is not None, f'Missing distro dependency: {name}')
+        require(from_current_archive(pkg.candidate),
+                f'Historical archive cannot supply a new dependency: {name}')
+        pkg.mark_install(auto_fix=True, auto_inst=True, from_user=False)
+    require(not cache.broken_count, 'Broken distro dependency closure')
+
     selected = {}
+
+    def installed_version(pkg):
+        matches = [v for v in pkg.versions if v.version == pkg.installed.version and v.downloadable]
+        require(matches, f'The required installed version is unavailable in distro archives: '
+                f'{pkg.name}={pkg.installed.version}. Refresh the base image. Do not perform a broad upgrade.')
+        return matches[0]
 
     def select(pkg):
         if pkg.name in selected:
             return selected[pkg.name]
-        if pkg.is_installed:
-            matches = [v for v in pkg.versions if v.version == pkg.installed.version and v.downloadable]
-            require(matches, f'The required installed version is unavailable in distro archives: '
-                    f'{pkg.name}={pkg.installed.version}. Refresh the base image. Do not perform a broad upgrade.')
-            version = matches[0]
+        if pkg.is_installed and not (pkg.marked_install or pkg.marked_upgrade):
+            version = installed_version(pkg)
         else:
+            require(pkg.candidate is not None, f'Missing distro dependency: {pkg.name}')
             version = pkg.candidate
-            require(version is not None, f'Missing distro dependency: {pkg.name}')
-            current_sites = ('deb.debian.org', 'security.debian.org') if origin == 'Debian' else (
-                'archive.ubuntu.com', 'security.ubuntu.com')
-            require(any(item.archive != 'now' and getattr(item, 'site', None) in current_sites
-                        for item in version.origins),
-                    f'Historical archive cannot supply a new dependency: {pkg.name}')
+            if pkg.is_installed:
+                require(version.version == pkg.installed.version,
+                        f'Resolver would change installed version: {pkg.name}')
+            else:
+                require(from_current_archive(version),
+                        f'Historical archive cannot supply a new dependency: {pkg.name}')
         official_version(version, origin)
+        # Pin the dpkg commit to the version that was authenticated; apt may
+        # otherwise plan a different candidate for the same package.
         pkg.candidate = version
         selected[pkg.name] = version
-        pkg.mark_install(auto_fix=True, auto_inst=True, from_user=False)
         return version
 
-    require(all(name in cache for name in roots), 'Missing required distro dependency package')
     queue = [select(cache[name]) for name in roots]
     while queue:
         version = queue.pop()
         for group in version.get_dependencies('Depends', 'PreDepends'):
             targets = [target for dep in group.or_dependencies for target in dep.target_versions]
-            installed = [target for target in targets if target.package.is_installed
-                         and target.version == target.package.installed.version]
-            planned = [target for target in targets if target.package.candidate is not None
-                       and target.version == target.package.candidate.version
-                       and (target.package.marked_install or target.package.marked_upgrade)]
-            candidates = installed or planned or [target for target in targets
-                if target.package.candidate is not None and target.version == target.package.candidate.version]
-            require(candidates, f'Unresolvable required dependency of {version.package.name}')
-            target = candidates[0]
+            chosen = [target for target in targets if target.package.is_installed
+                      and target.version == target.package.installed.version]
+            if not chosen:
+                chosen = [target for target in targets
+                          if (target.package.marked_install or target.package.marked_upgrade)
+                          and target.package.candidate is not None
+                          and target.version == target.package.candidate.version]
+            require(chosen, f'Unresolvable required dependency of {version.package.name}')
+            target = chosen[0]
             if target.package.name not in selected:
                 queue.append(select(target.package))
+
     require(not cache.broken_count, 'Broken distro dependency closure')
+    planned = {pkg.name for pkg in cache.get_changes()}
+    for name in roots:
+        if cache[name].is_installed:
+            continue
+        require(name in planned, f'Resolver did not plan a required dependency: {name}')
     for pkg in cache.get_changes():
-        require(not pkg.marked_delete and pkg.name in selected, 'Resolver escaped bounded dependency closure')
-        require(not pkg.is_installed or pkg.candidate.version == pkg.installed.version,
-                f'Resolver would change installed version: {pkg.name}')
-    # Auto-install may have changed candidates while expanding other roots.
-    for name, version in selected.items():
-        require(cache[name].candidate.version == version.version, f'Resolver changed exact dependency: {name}')
+        require(not pkg.marked_delete, f'Resolver would remove a package: {pkg.name}')
+        require(pkg.name in selected, 'Resolver escaped bounded dependency closure')
     return selected
 
 
@@ -586,8 +665,7 @@ def dependencies_worker(kernel, *, read_only=False, plan_only=False):
         cache = apt.Cache()
         require(cache.update(), 'Failed to authenticate fresh distro indices')
         cache.open()
-        if os_id == 'ubuntu':
-            verify_historical_release_scope(config.parent)
+        verify_historical_release_scope(config.parent, os_id)
         selected = dependency_closure(cache, dependency_roots(kernel), origin)
         if plan_only:
             print(json.dumps(dict(feasible=True, packages=sorted(selected), origin=origin)))

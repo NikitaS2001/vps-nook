@@ -341,9 +341,11 @@ The harness prepares client tools only after production module installation.
 `pytest -m qemu` runs these cases sequentially, with retained-peer rerun/reboot checks.
 A successful module build alone does not satisfy their packet, DNS, HTTPS or policy assertions.
 
-The Debian pin uses the official October 26, 2026 daily build `20261026-2643`.
-It replaced a stock image whose installed `libssl3` version was no longer
-available in the signed distro archives for exact-version authentication.
+The Debian pin uses the official December 11, 2026 daily build `20261211-2689`.
+The AWG refusal originally attributed to this image was a resolver defect: in
+the same isolated boundary apt resolved `g++` while the role's own walk did not.
+The image pin still advances with the declared dependency epoch, and an earlier
+stock image genuinely failed on `libssl3`.
 Refreshing this test image does not permit package upgrades or waive archive authentication.
 
 For manual runs, `QEMU_RAM_MIB` defaults to 2048.

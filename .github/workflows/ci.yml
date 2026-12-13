@@ -77,14 +77,15 @@ jobs:
           QEMU_IMAGE: ${{ matrix.image }}
           QEMU_USER: ${{ matrix.user }}
           NOOK_WG_TRAFFIC_MODE: services
+          E2E_ARTIFACT_DIR: ${{ github.workspace }}/reports/qemu-${{ matrix.os }}
         run: .venv/bin/pytest -m qemu -k qemu-services --junitxml=reports/qemu.xml
 
       - name: Upload test summary
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-qemu-${{ matrix.os }}-junit
-          path: reports/qemu.xml
+          name: ci-qemu-${{ matrix.os }}-evidence
+          path: reports/
           if-no-files-found: error
           retention-days: 7
 
@@ -116,13 +117,14 @@ jobs:
         env:
           QEMU_IMAGE: ${{ matrix.image }}
           QEMU_USER: ${{ matrix.user }}
+          E2E_ARTIFACT_DIR: ${{ github.workspace }}/reports/extension-${{ matrix.os }}
         run: .venv/bin/pytest -m extension --junitxml=reports/extension.xml
       - name: Upload extension summary
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ci-extension-${{ matrix.os }}-junit
-          path: reports/extension.xml
+          name: ci-extension-${{ matrix.os }}-evidence
+          path: reports/
           if-no-files-found: error
           retention-days: 7
 
@@ -151,11 +153,13 @@ jobs:
           .venv/bin/pytest -m qemu
           -k "fresh-${{ matrix.os }}-${{ matrix.backend }}-${{ matrix.policy }}"
           --junitxml=reports/fresh.xml
+        env:
+          E2E_ARTIFACT_DIR: ${{ github.workspace }}/reports/fresh-${{ matrix.os }}-${{ matrix.backend }}-${{ matrix.policy }}
       - name: Upload test summary
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: fresh-${{ matrix.os }}-${{ matrix.backend }}-${{ matrix.policy }}-junit
-          path: reports/fresh.xml
+          name: fresh-${{ matrix.os }}-${{ matrix.backend }}-${{ matrix.policy }}-evidence
+          path: reports/
           if-no-files-found: error
           retention-days: 7

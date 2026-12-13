@@ -275,6 +275,24 @@ ansible-vault encrypt --vault-password-file "${TMP_DIR}/vault_pass" \
 echo "[E2E] Installing controller collections from requirements.yml..."
 ansible-galaxy collection install -r "${ROOT_DIR}/requirements.yml" >/dev/null
 
+# Sanitized failure retention: hosted runs otherwise lose the only diagnostic
+# with the private scratch root. Only fixed error markers and the recap are
+# copied, and anything that looks like a credential is dropped.
+retain_failure_tail() {
+    local log="$1" destination="${E2E_ARTIFACT_DIR:-}" filtered
+    [[ -n ${destination} && -f ${log} ]] || return 0
+    install -d -m 0700 "${destination}"
+    filtered="$(grep -aE '^(TASK \[|PLAY RECAP|fatal:|failed=|changed=|ok=|unreachable=|localhost +:|ERROR!|\[ERROR\]|\[WARN\]|\[FAIL\]|E: |Err:|error:|Installing |Downloading |Cannot |Could not |Timeout|timeout)' "${log}" 2>/dev/null |
+        grep -aviE 'password|secret|token|vault_[a-z]|private_key' | tail -60 || true)"
+    # The module reports its refusal on stderr, which can carry a line prefix.
+    refused="$(grep -a 'AWG refused' "${log}" 2>/dev/null |
+        grep -aviE 'password|secret|token|vault_[a-z]|private_key' | tail -5 || true)"
+    if [[ -n ${refused} ]]; then
+        filtered="${filtered}${filtered:+$'\n'}${refused}"
+    fi
+    printf '%s\n' "${filtered}" >"${destination}/failure-tail.log"
+}
+
 run_playbook() {
     local output_file="$1"
     local playbook="$2"
@@ -497,6 +515,7 @@ elif [[ "${DO_SSH_ROLLBACK}" != "true" ]]; then
     record_authenticated_guest_host_key "127.0.0.1" "${QEMU_CLEANUP_PORT}"
     echo "[E2E] Running the complete playbook in remote mode..."
     if ! run_playbook "${TMP_DIR}/full-ansible.log" "${ROOT_DIR}/site.yml"; then
+        retain_failure_tail "${TMP_DIR}/full-ansible.log"
         tail -n 80 "${TMP_DIR}/full-ansible.log" >&2
         fail "remote-mode playbook failed"
     fi
@@ -506,6 +525,7 @@ if [[ "${DO_SSH_CUTOVER}" == "true" ]]; then
     echo "[E2E] Running full playbook after SSH cutover..."
     write_cleanup_inventory
     if ! run_playbook "${TMP_DIR}/full-after-cutover.log" "${ROOT_DIR}/site.yml"; then
+        retain_failure_tail "${TMP_DIR}/full-after-cutover.log"
         tail -n 80 "${TMP_DIR}/full-after-cutover.log" >&2
         fail "remote-mode playbook failed after authenticated SSH cutover"
     fi
