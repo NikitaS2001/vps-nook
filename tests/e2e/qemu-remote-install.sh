@@ -682,25 +682,17 @@ PY
         fail "could not read the loaded AWG module after the reboot"
     [[ "${controller_module}" == "3.0.20260805" ]] || \
         fail "controller guest loaded an unexpected AWG module: ${controller_module}"
-    probe_ready=false
-    for _ in {1..36}; do
-        if { printf '%s\n' 'set -euo pipefail'
-             declare -f await_container_health
-             cat <<GUEST
+    { printf '%s\n' 'set -euo pipefail'
+      declare -f await_container_health
+      cat <<GUEST
 for cmd in docker curl jq; do
     command -v "\$cmd" >/dev/null || { echo "Missing readiness tool: \$cmd" >&2; exit 1; }
 done
 until docker exec wg-easy $(vpn_executable) show wg0 >/dev/null 2>&1; do sleep 2; done
 await_container_health true
 GUEST
-           } | run_remote_stdin "${controller_admin}" "${QEMU_ADMIN_PORT}" \
-               "${TMP_DIR}/id_ed25519" 'sudo -n timeout --kill-after=5s 180s bash -se'; then
-            probe_ready=true
-            break
-        fi
-        sleep 5
-    done
-    [[ ${probe_ready} == true ]] || \
+    } | run_remote_stdin "${controller_admin}" "${QEMU_ADMIN_PORT}" \
+        "${TMP_DIR}/id_ed25519" 'sudo -n timeout --kill-after=5s 180s bash -se' || \
         fail "post-reboot AWG interface or container readiness probe failed"
     controller_sshd="$(run_remote "${controller_admin}" "${QEMU_ADMIN_PORT}" \
         "${TMP_DIR}/id_ed25519" 'sudo sha256sum /etc/ssh/sshd_config' | awk '{print $1}')" || \
@@ -710,33 +702,30 @@ GUEST
     verify_deployment "${controller_admin}" "${QEMU_ADMIN_PORT}" "${TMP_DIR}/id_ed25519"
 
     # The first controller pass after the update may stamp the receipt; the
-    # second pass must report no changes at all.
-    controller_play_log() {
-        local log="$1"
-        grep -E '^(TASK|PLAY RECAP|fatal|failed=|changed=|ok=|unreachable=)|^localhost ' "${log}" |
-            tail -40 >"${kernel_artifacts}/controller-play-tail.log"
-        tail -40 "${log}" >&2
-    }
-    # The earlier full playbook already cut SSH over to the hardened port, so the
-    # controller passes run against the administrator endpoint. The cleanup port
-    # would make the role add and remove a temporary UFW rule on every pass.
+    # second pass must report no changes at all. Raw logs stay in the private
+    # scratch root and only the numeric recap of the inventory host is recorded.
     write_admin_inventory
-    echo "[E2E] Running the first controller pass after the update..."
-    if ! run_playbook "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-1.log" "${ROOT_DIR}/site.yml"; then
-        controller_play_log "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-1.log"
-        fail "first controller pass after the kernel update failed"
-    fi
-    grep -Eq '^vps01 +: ok=[0-9]+ +changed=[0-9]+ +unreachable=0 +failed=0' \
-        "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-1.log" || \
-        fail "first controller pass recap is not clean"
-    echo "[E2E] Running the no-change controller rerun..."
-    if ! run_playbook "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-2.log" "${ROOT_DIR}/site.yml"; then
-        controller_play_log "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-2.log"
-        fail "no-change controller rerun failed"
-    fi
-    grep -Eq '^vps01 +: ok=[0-9]+ +changed=0 +unreachable=0 +failed=0' \
-        "${kernel_artifacts}/${TMP_DIR}/controller-after-upgrade-2.log" || \
-        fail "controller rerun after the kernel update was not a no-change run"
+    clean_recap='^ok=[0-9]+ changed=([0-9]+) unreachable=0 failed=0$'
+    for n in 1 2; do
+        play_log="${TMP_DIR}/controller-after-upgrade-${n}.log"
+        : >"${play_log}" || fail "controller pass ${n}: cannot open private log"
+        play_rc=0
+        run_playbook "${play_log}" "${ROOT_DIR}/site.yml" || play_rc=$?
+        printf 'controller.pass%s.rc=%s\n' "${n}" "${play_rc}" >>"${kernel_predicates}"
+        recap="$(awk '
+            /^PLAY RECAP / { in_recap = 1; next }
+            in_recap && $1 == "vps01" && $2 == ":" &&
+                $3 ~ /^ok=[0-9]+$/ && $4 ~ /^changed=[0-9]+$/ &&
+                $5 ~ /^unreachable=[0-9]+$/ && $6 ~ /^failed=[0-9]+$/ {
+                    print $3, $4, $5, $6
+                }
+        ' "${play_log}")"
+        printf 'controller.pass%s.recap=%s\n' "${n}" "${recap:-absent}" >>"${kernel_predicates}"
+        (( play_rc == 0 )) || fail "controller pass ${n}: playbook rc=${play_rc}"
+        [[ ${recap} =~ ${clean_recap} ]] || fail "controller pass ${n}: missing or unclean vps01 recap"
+        [[ ${n} == 1 || ${BASH_REMATCH[1]} == 0 ]] || fail "controller pass 2: rerun changed state"
+    done
+    echo "[E2E] Controller passes completed after the kernel update"
     echo 'controller.kernel_update=PASS' | tee -a "${kernel_predicates}"
     echo 'controller.no_change_rerun=PASS' | tee -a "${kernel_predicates}"
 fi
