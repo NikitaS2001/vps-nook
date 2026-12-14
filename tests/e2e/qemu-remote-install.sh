@@ -723,7 +723,12 @@ GUEST
         printf 'controller.pass%s.recap=%s\n' "${n}" "${recap:-absent}" >>"${kernel_predicates}"
         (( play_rc == 0 )) || fail "controller pass ${n}: playbook rc=${play_rc}"
         [[ ${recap} =~ ${clean_recap} ]] || fail "controller pass ${n}: missing or unclean vps01 recap"
-        [[ ${n} == 1 || ${BASH_REMATCH[1]} == 0 ]] || fail "controller pass 2: rerun changed state"
+        if [[ ${n} == 2 && ${BASH_REMATCH[1]} != 0 ]]; then
+            # Record only the task names that still reported a change.
+            awk '/^TASK \[/ { task = $0 } /^changed: \[/ { print task }' "${play_log}" |
+                tail -10 >>"${kernel_predicates}"
+            fail "controller pass 2: rerun changed state"
+        fi
     done
     echo "[E2E] Controller passes completed after the kernel update"
     echo 'controller.kernel_update=PASS' | tee -a "${kernel_predicates}"
