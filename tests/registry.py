@@ -79,6 +79,14 @@ VMS += tuple(
                         ("refusal-headers", ("--refusal=headers",)))
 )
 
+VMS += tuple(
+    Case(f"awg-kernel-controller-{os_id}", ("kernel_upgrade",),
+         ("bash", "tests/e2e/qemu-remote-install.sh", "--kernel-upgrade-test"), 5400,
+         (("QEMU_IMAGE", image), ("QEMU_IMAGE_SHA256", checksum), ("QEMU_USER", user),
+          ("QEMU_RAM_MIB", ram), ("NOOK_VPN_BACKEND", "awg")))
+    for os_id, (image, checksum, user, ram) in FRESH_IMAGES.items()
+)
+
 # Historical boundaries are independent of registration so deleting a script
 # together with its entry still fails validation.
 HISTORICAL_CONTRACTS = frozenset({
@@ -127,7 +135,8 @@ def validate_registry(root: Path, contracts=CONTRACTS, vms=VMS):
                     'controller-debian-awg', 'controller-ubuntu-awg',
                     'awg-kernel-upgrade-debian', 'awg-kernel-upgrade-ubuntu',
                     'awg-kernel-refusal-dkms-debian', 'awg-kernel-refusal-dkms-ubuntu',
-                    'awg-kernel-refusal-headers-debian', 'awg-kernel-refusal-headers-ubuntu'} | {
+                    'awg-kernel-refusal-headers-debian', 'awg-kernel-refusal-headers-ubuntu',
+                    'awg-kernel-controller-debian', 'awg-kernel-controller-ubuntu'} | {
         f'fresh-{os_id}-{backend}-{policy}'
         for os_id in ('debian', 'ubuntu') for backend in ('wg', 'awg') for policy in ('services', 'full')
     }
